@@ -1,0 +1,9 @@
+[package]
+name = "scta-expressions"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+scta-core.workspace = true

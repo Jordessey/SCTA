@@ -1,0 +1,14 @@
+[package]
+name = "scta-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+scta-core.workspace = true
+scta-expressions.workspace = true
+scta-telemetry.workspace = true
+scta-serial.workspace = true
+tokio.workspace = true
+eframe = { version = "0.33", default-features = false, features = ["default_fonts","glow","x11"] }
+tracing-subscriber = "0.3"
