@@ -16,6 +16,28 @@ enum Part {
     },
 }
 
+// Protobuf field identifiers, optionally followed by one repeated-field index.
+fn valid_path(path: &str) -> bool {
+    path.split('.').all(|segment| {
+        let name = if let Some((name, suffix)) = segment.split_once('[') {
+            let Some(index) = suffix.strip_suffix(']') else {
+                return false;
+            };
+            if index.is_empty() || !index.bytes().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            name
+        } else {
+            segment
+        };
+        let mut chars = name.bytes();
+        chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    })
+}
+
 impl Template {
     pub fn parse(input: &str) -> Result<Self> {
         ensure!(input.len() <= 4096, "Template exceeds 4096 bytes");
@@ -49,13 +71,7 @@ impl Template {
                     let (path, format) = spec
                         .split_once(':')
                         .map_or((spec, None), |(p, f)| (p, Some(f)));
-                    ensure!(
-                        !path.is_empty()
-                            && path
-                                .bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || b"_.[]".contains(&c)),
-                        "Invalid property path at byte {offset}"
-                    );
+                    ensure!(valid_path(path), "Invalid property path at byte {offset}");
                     let precision = match format {
                         None => None,
                         Some("0") => Some(0),
@@ -166,7 +182,20 @@ mod tests {
     }
     #[test]
     fn rejects_malformed_templates() {
-        for input in ["{", "}", "{}", "{x:f}", "{x:0.}", "\\q", "\\", "{bad path}"] {
+        for input in [
+            "{",
+            "}",
+            "{}",
+            "{x:f}",
+            "{x:0.}",
+            "\\q",
+            "\\",
+            "{bad path}",
+            "{a..b}",
+            "{a[bad]}",
+            "{a[0}",
+            "{1field}",
+        ] {
             assert!(Template::parse(input).is_err(), "{input}");
         }
     }

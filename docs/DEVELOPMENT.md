@@ -17,7 +17,7 @@ Windows x64 uses the MSVC toolchain and Visual Studio C++ build tools. The Windo
 
 The desktop uses the eframe 0.33 stable series with built-in fonts and OpenGL. Tokio 1.x handles timers, cancellation and watch channels. Tonic and prost use matching 0.14 series, with prost-reflect 0.16. These versions resolve together in the lockfile. tokio-serial 5.x handles native ports. The build disables its optional libudev integration. Linux port metadata varies with platform support.
 
-Reviewed direct dependency licence metadata: eframe, serde, serde_json, directories, tempfile, anyhow, prost-reflect and protoc-bin-vendored use permissive dual licences; Tokio, tokio-serial, tonic, tonic-prost, tonic-prost-build and tracing use MIT, and prost uses Apache-2.0. Check the lockfile and individual crate notices before redistributing a build. The vendored SDK schemas have separate RSI terms in `proto/LICENSE`. Retain the SDK notices with builds.
+Reviewed direct dependency licence metadata: eframe, serde, serde_json, directories, tempfile, anyhow and prost-reflect use permissive dual licences; Tokio, tokio-serial, tonic, tonic-prost, tonic-prost-build, tokio-stream, tracing, tracing-subscriber and protoc-bin-vendored use MIT, and prost uses Apache-2.0. Check the lockfile and individual crate notices before redistributing a build. The vendored SDK schemas have separate RSI terms in `proto/LICENSE`. Retain the SDK notices with builds.
 
 For a new SDK, inspect its release-specific schemas, terms and stream semantics. Replace the original proto files, update attribution and rerun the reflection and RPC tests before testing with the matching game release.
 

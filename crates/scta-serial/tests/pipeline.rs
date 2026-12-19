@@ -83,3 +83,43 @@ async fn native_serial_worker_writes_to_a_pseudoterminal() {
     assert_eq!(&bytes, b"A\nB");
     worker.close().await;
 }
+
+#[tokio::test]
+async fn unavailable_port_reports_failure_and_allows_a_new_connection() {
+    let (_source, frames) = store();
+    let log = Monitor::default();
+    let device = Device {
+        port: "nonexistent/scta-test-port".into(),
+        template: "ping".into(),
+        ..Device::default()
+    };
+    let failed = Worker::connect(device, frames.clone(), log.clone(), Recorder::default()).unwrap();
+    let mut stats = failed.stats.clone();
+    time::timeout(
+        Duration::from_secs(5),
+        stats.wait_for(|s| s.error.is_some()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!stats.borrow().connected);
+    failed.close().await;
+    let recorder = Recorder::default();
+    let recovered = Worker::connect(
+        Device {
+            template: "ping".into(),
+            ..Device::default()
+        },
+        frames,
+        log,
+        recorder.clone(),
+    )
+    .unwrap();
+    let mut stats = recovered.stats.clone();
+    time::timeout(Duration::from_secs(5), stats.wait_for(|s| s.messages > 0))
+        .await
+        .unwrap()
+        .unwrap();
+    recovered.close().await;
+    assert_eq!(recorder.messages()[0], b"ping");
+}

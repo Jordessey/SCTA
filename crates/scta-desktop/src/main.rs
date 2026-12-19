@@ -8,11 +8,15 @@ use scta_core::{
 use scta_expressions::Template;
 use scta_serial::{Recorder, Worker};
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
-use tokio::{runtime::Runtime, sync::oneshot, task::JoinHandle};
+use tokio::{runtime::Builder, sync::oneshot, task::JoinHandle};
 
 fn main() -> eframe::Result {
     tracing_subscriber::fmt().with_target(false).init();
-    let runtime = Runtime::new().map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
+    let runtime = Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
     let _entered = runtime.enter();
     eframe::run_native(
         "Star Citizen Telemetry Agent",
