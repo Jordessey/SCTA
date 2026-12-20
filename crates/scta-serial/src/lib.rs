@@ -22,6 +22,10 @@ use tokio::{
 use tokio_serial::{SerialPort, SerialPortBuilderExt, SerialStream};
 
 pub fn ports() -> Result<Vec<String>> {
+    // The Linux backend without libudev expects sysfs to be mounted.
+    #[cfg(target_os = "linux")]
+    std::fs::read_dir("/sys/class/tty")
+        .context("Serial discovery needs /sys/class/tty; enter a port path manually")?;
     let mut ports: Vec<_> = tokio_serial::available_ports()?
         .into_iter()
         .map(|p| p.port_name)
