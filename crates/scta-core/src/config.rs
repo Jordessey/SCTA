@@ -81,6 +81,8 @@ pub struct Config {
     pub schema_version: u32,
     pub source: Source,
     pub address: SocketAddr,
+    #[serde(default)]
+    pub remember_passphrase: bool,
     pub devices: Vec<Device>,
 }
 
@@ -90,6 +92,7 @@ impl Default for Config {
             schema_version: 1,
             source: Source::Simulated,
             address: SocketAddr::from(([127, 0, 0, 1], 2942)),
+            remember_passphrase: false,
             devices: vec![Device::default()],
         }
     }
@@ -148,11 +151,18 @@ mod tests {
         assert_eq!(device.port, "COM7");
     }
     #[test]
+    fn old_settings_leave_passphrase_storage_off() {
+        let old = r#"{"schemaVersion":1,"source":"Live","address":"127.0.0.1:2942","devices":[]}"#;
+        let config: Config = serde_json::from_str(old).unwrap();
+        assert!(!config.remember_passphrase);
+    }
+    #[test]
     fn round_trip_atomic_replace_and_corruption() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let mut config = Config::load(&path).unwrap();
         config.save(&path).unwrap();
+        config.remember_passphrase = true;
         config.devices[0].frequency_hz = 59;
         config.devices[0].auto_reconnect = false;
         config.devices[0].open_delay_ms = 1500;

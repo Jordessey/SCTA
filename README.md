@@ -14,6 +14,8 @@ SCTA v0.3.0 is a standalone Rust desktop application that sends Star Citizen tel
 
 Enable **Game Telemetry** in Star Citizen's **Options → Comms, FOIP, VR & Head Tracking**. Choose **Live game**, enter the game address and telemetry passphrase, then **Apply source**. The default is `127.0.0.1:2942`. The SDK uses plaintext gRPC. Keep its default local-only access when the game and SCTA share a computer.
 
+To reuse the passphrase after restarting SCTA, choose **Remember passphrase** on the **Telemetry** page and click **Save settings** in the sidebar. SCTA stores it in Windows Credential Manager, macOS Keychain or the Linux desktop’s Secret Service. After restarting, click **Apply source** to connect with the saved passphrase. To remove it, clear **Remember passphrase** and save again.
+
 Choose a field from the live explorer. For example, the official 5.0.4 schema defines `header.sequence`, so `SEQ={header.sequence}\n` sends the game's frame number. The simulator uses its own `sim.*` paths.
 
 Select a discovered COM port or type its port name and choose the hardware's baud rate. The initial serial format is 8 data bits, no parity, one stop bit, no flow control. SCTA sends exactly the rendered UTF-8 bytes. A 60 Hz output can repeat a slower source's most recent frame.
@@ -40,7 +42,7 @@ Have the device send a line such as `ACTION v_invoke_ping` when its button is pr
 
 ## Data and support
 
-Telemetry stays in memory in this application and is sent to the local serial outputs you select. Closing SCTA clears the diagnostic history and in-memory game passphrase. Settings JSON contains the source, socket address and the settings for each device. **Save settings** shows the file path. Remove that file to restore defaults. The app sends no analytics.
+Telemetry stays in memory in this application and is sent to the local serial outputs you select. Closing SCTA clears the diagnostic history and in-memory game passphrase. Settings JSON contains the source, socket address, whether to remember the passphrase and the settings for each device. The passphrase itself is stored in the OS credential store only when you opt in. **Save settings** shows the settings file path. The app sends no analytics.
 
 This independent project uses unchanged schemas from Cloud Imperium Games. The SDK licence and upstream notice are in [proto](proto/). This project is not endorsed by Cloud Imperium Games or Roberts Space Industries. For project support or privacy questions, contact the maintainer through [the repository](https://github.com/Jordessey/SCTA).
 

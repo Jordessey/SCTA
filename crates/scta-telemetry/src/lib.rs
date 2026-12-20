@@ -93,11 +93,16 @@ pub async fn simulate(tx: Publisher) {
     }
 }
 
-fn bearer(secret: &str) -> Result<MetadataValue<Ascii>> {
+pub fn validate_passphrase(secret: &str) -> Result<()> {
     ensure!(
         (1..=128).contains(&secret.len()) && secret.bytes().all(|b| (32..=126).contains(&b)),
         "Enter the game telemetry passphrase (1–128 printable ASCII characters)"
     );
+    Ok(())
+}
+
+fn bearer(secret: &str) -> Result<MetadataValue<Ascii>> {
+    validate_passphrase(secret)?;
     let mut value: MetadataValue<Ascii> = format!("Bearer {secret}")
         .parse()
         .context("Invalid passphrase format")?;

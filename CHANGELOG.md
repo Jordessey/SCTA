@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Discover the live game's supported actions and let enabled serial devices trigger taps and holds.
+- Use a charcoal and orange desktop theme with sidebar navigation and a full-width Actions list.
+- Optionally remember the game passphrase in the operating system credential store.
 
 ## 0.3.0
 
