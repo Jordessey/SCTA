@@ -135,12 +135,23 @@ pub fn table_row(ui: &mut Ui, index: Option<usize>, values: [RichText; 3], copy:
                 for (column, (value, fraction)) in
                     values.into_iter().zip([0.5, 0.3, 0.2]).enumerate()
                 {
-                    let mut label = Label::new(value).truncate().halign(egui::Align::Min);
+                    let cell = Vec2::new(width * fraction, ROW_HEIGHT);
                     let command = copy.as_ref().filter(|_| column == 0);
-                    if command.is_some() {
-                        label = label.sense(egui::Sense::click());
-                    }
-                    let response = ui.add_sized([width * fraction, ROW_HEIGHT], label);
+                    let response = ui
+                        .allocate_ui_with_layout(
+                            cell,
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_size(cell);
+                                let label = Label::new(value).truncate();
+                                ui.add(if command.is_some() {
+                                    label.sense(egui::Sense::click())
+                                } else {
+                                    label
+                                })
+                            },
+                        )
+                        .inner;
                     if let Some(command) = command
                         && response
                             .on_hover_text(format!("Copy {command}"))
