@@ -35,7 +35,7 @@ impl DevicePanel {
         self.worker.as_ref().is_some_and(|w| !w.finished())
     }
 
-    pub fn label(&self) -> String {
+    pub fn label(&self, index: usize) -> String {
         let status = match &self.worker {
             Some(w) if !w.finished() && w.stats.borrow().connected => "connected",
             Some(w) if !w.finished() && w.stats.borrow().retry_in.is_some() => "retrying",
@@ -44,7 +44,10 @@ impl DevicePanel {
         };
         format!(
             "{} · {} · {} · {}",
-            self.id, self.config.name, self.config.port, status
+            index + 1,
+            self.config.name,
+            self.config.port,
+            status
         )
     }
 
@@ -205,5 +208,29 @@ impl DevicePanel {
             ui.monospace(entry);
         }
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selector_uses_current_position_after_deletion() {
+        let mut devices: Vec<_> = [1, 2, 28]
+            .into_iter()
+            .map(|id| {
+                DevicePanel::new(
+                    id,
+                    Device {
+                        name: format!("Device {id}"),
+                        ..Device::default()
+                    },
+                )
+            })
+            .collect();
+        devices.remove(1);
+        assert!(devices[0].label(0).starts_with("1 · Device 1 · "));
+        assert!(devices[1].label(1).starts_with("2 · Device 28 · "));
     }
 }

@@ -208,10 +208,10 @@ impl App {
     fn select_device(&mut self, ui: &mut egui::Ui) {
         if let Some(device) = self.devices.get(self.selected) {
             egui::ComboBox::from_id_salt("selected device")
-                .selected_text(device.label())
+                .selected_text(device.label(self.selected))
                 .show_ui(ui, |ui| {
                     for (index, panel) in self.devices.iter().enumerate() {
-                        ui.selectable_value(&mut self.selected, index, panel.label());
+                        ui.selectable_value(&mut self.selected, index, panel.label(index));
                     }
                 });
         }
