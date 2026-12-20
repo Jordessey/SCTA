@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Update the desktop UI to eframe 0.38, including background polling while the window is hidden.
+
 ## 0.3.1
 
 - Fix **Exit SCTA** in the Windows tray so the app shuts down while its window is hidden.

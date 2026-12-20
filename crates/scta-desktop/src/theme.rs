@@ -45,7 +45,7 @@ pub fn install(ctx: &egui::Context) {
     v.window_fill = SURFACE;
     v.extreme_bg_color = FIELD;
     v.faint_bg_color = SIDEBAR;
-    v.code_bg_color = FIELD;
+    v.code.bg_color = FIELD;
     v.weak_text_color = Some(MUTED);
     v.hyperlink_color = ACCENT;
     v.warn_fg_color = ACCENT;
@@ -182,7 +182,7 @@ mod tests {
     fn short_rows_keep_the_scroll_area_at_the_right_edge() {
         let ctx = egui::Context::default();
         install(&ctx);
-        let _ = ctx.run(
+        let _ = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -190,8 +190,8 @@ mod tests {
                 )),
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     let right_edge = ui.available_rect_before_wrap().right();
                     let output = list_scroll().show_rows(ui, ROW_HEIGHT, 100, |ui, rows| {
                         for _ in rows {
