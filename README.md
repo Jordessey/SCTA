@@ -14,7 +14,7 @@ SCTA v0.3.0 is a standalone Rust desktop application that sends Star Citizen tel
 
 Enable **Game Telemetry** in Star Citizen's **Options → Comms, FOIP, VR & Head Tracking**. Choose **Live game**, enter the game address and telemetry passphrase, then **Apply source**. The default is `127.0.0.1:2942`. The SDK uses plaintext gRPC. Keep its default local-only access when the game and SCTA share a computer.
 
-To reuse the passphrase after restarting SCTA, choose **Remember passphrase** on the **Telemetry** page and click **Save settings** in the sidebar. SCTA stores it in Windows Credential Manager, macOS Keychain or the Linux desktop’s Secret Service. After restarting, click **Apply source** to connect with the saved passphrase. To remove it, clear **Remember passphrase** and save again.
+To connect automatically on startup, select **Live game**, enable **Remember passphrase** and click **Save settings** in the sidebar. SCTA stores the passphrase in Windows Credential Manager, macOS Keychain or the Linux desktop’s Secret Service. If the game is unavailable, SCTA retries five seconds after each failed attempt. To remove the saved passphrase, clear **Remember passphrase** and save again.
 
 Choose a field from the live explorer. For example, the official 5.0.4 schema defines `header.sequence`, so `SEQ={header.sequence}\n` sends the game's frame number. The simulator uses its own `sim.*` paths.
 
@@ -32,6 +32,8 @@ In **Diagnostics**, choose **Device traffic**, select an instrument and check **
 
 Select **Automatically reconnect to this port** to recover after unplugging the board. SCTA retries the same configured COM port. **Disconnect serial** also cancels a pending retry.
 
+SCTA remembers each device’s connection choice. Devices left connected or retrying reopen at the next launch. Click **Disconnect serial** to keep that device disconnected on the next launch. The device’s existing reconnect setting controls retries if the port is missing.
+
 Under **Connection messages**, enter one optional block for **After port opens** and one for **Before SCTA disconnects**. For example, a board whose firmware recognizes a line containing `RESET` could use `RESET\n` as its closing block. The Arduino sketch must implement that command. If the board reboots when the COM port opens, set **After opening, wait** to its boot time before sending the opening block or periodic telemetry.
 
 ## Trigger game actions from a serial device
@@ -41,6 +43,8 @@ In Star Citizen, enable **Game Telemetry Actions** under **Options → Comms, FO
 Have the device send a line such as `ACTION v_invoke_ping` when its button is pressed, if that action appears in your catalog. For Arduino, `Serial.println("ACTION v_invoke_ping");` sends the command and its line ending. See the request and game result in **Diagnostics → Device traffic**. [Serial action protocol](docs/SERIAL_PROTOCOL.md#game-action-commands)
 
 ## Data and support
+
+On Windows, minimizing SCTA sends it to the notification area while telemetry and serial devices keep running. Click the SCTA tray icon to restore the window. Its right-click menu offers **Open SCTA** and **Exit SCTA**.
 
 Telemetry stays in memory in this application and is sent to the local serial outputs you select. Closing SCTA clears the diagnostic history and in-memory game passphrase. Settings JSON contains the source, socket address, whether to remember the passphrase and the settings for each device. The passphrase itself is stored in the OS credential store only when you opt in. **Save settings** shows the settings file path. The app sends no analytics.
 

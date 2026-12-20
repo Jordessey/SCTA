@@ -3098,6 +3098,7 @@ dependencies = [
  "eframe",
  "embed-resource",
  "keyring",
+ "raw-window-handle",
  "scta-core",
  "scta-expressions",
  "scta-serial",
@@ -3105,6 +3106,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing-subscriber",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

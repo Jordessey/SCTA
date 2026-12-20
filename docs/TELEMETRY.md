@@ -2,7 +2,7 @@
 
 The client targets SDK tag `sc-5.0.4`, commit `6142464dc436238ea2b69ba714de5605272742ea`, identified from the official download page and verified against the SDK release tags. It vendors the two original schema files with their upstream licence and notice. Re-check compatibility when changing game versions.
 
-Tonic builds the client for `sc.game.telemetry.v1.GameTelemetryService/TelemetryStream`. Each stream request includes the game's documented case-sensitive bearer metadata. The client opens a single stream. The desktop can reload a passphrase from the OS credential store when **Remember passphrase** has been saved for the configured endpoint. An authentication failure or incompatible RPC requires user intervention. Transport failures reconnect after 1, 2, 4, up to 30 seconds. A successful session resets the backoff.
+Tonic builds the client for `sc.game.telemetry.v1.GameTelemetryService/TelemetryStream`. Each stream request includes the game's documented case-sensitive bearer metadata. The client opens a single stream. With **Live game** and **Remember passphrase** saved, SCTA loads the credential and starts the live source on launch. It retries five seconds after a retryable failure. Authentication failures and incompatible RPCs require user intervention.
 
 A descriptor set generated at build time drives field discovery. SCTA flattens present submessages using original snake_case field names and indexes repeated elements starting at zero. The explorer displays scalar types and symbolic enum values. A missing optional/message field has no entry. Scalar defaults in a present proto3 message are valid zero, empty string or false. Each revision of a tracked contract retains its last supplied details within a session.
 
