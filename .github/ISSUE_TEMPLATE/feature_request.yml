@@ -1,0 +1,62 @@
+name: Feature request
+description: Suggest a new capability or improvement for SCTA.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Search existing issues](https://github.com/Jordessey/SCTA/issues?q=is%3Aissue) first. If you find a match, add any new details there.
+        Reports are public. Remove telemetry passphrases, IP addresses and personal information from text and attachments.
+  - type: input
+    id: summary
+    attributes:
+      label: Feature summary
+      placeholder: Save and reuse serial templates across devices
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Which area would this improve?
+      options:
+        - Live telemetry
+        - Simulator
+        - Serial devices and connections
+        - Templates and formatting
+        - Game actions
+        - Desktop interface and accessibility
+        - Diagnostics
+        - Installation and updates
+        - Documentation
+        - Other or unsure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe your use case and what makes it difficult today.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How would you like SCTA to behave?
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware requirements
+      description: If relevant, describe your board, peripherals and communication protocol.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: What else have you considered or tried?
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add examples, sketches or screenshots that help explain your idea.
