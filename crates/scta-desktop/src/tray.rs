@@ -242,7 +242,7 @@ mod tests {
         let mut messages = Vec::new();
         let visible = unsafe {
             let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, hwnd, WM_CLOSE, WM_PAINT, PM_REMOVE) != 0 {
+            while PeekMessageW(&mut msg, hwnd, WM_PAINT, WM_CLOSE, PM_REMOVE) != 0 {
                 messages.push(msg.message);
             }
             let visible = IsWindowVisible(hwnd);
