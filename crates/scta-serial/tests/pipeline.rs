@@ -1,4 +1,6 @@
 use scta_core::{Monitor, config::Device, store};
+#[cfg(unix)]
+use scta_core::{Property, Snapshot, State, Value};
 use scta_serial::{Recorder, Worker};
 use tokio::{
     task::yield_now,
@@ -12,7 +14,7 @@ async fn simulation_to_bytes_skips_missed_ticks_and_stops() {
     rx.changed().await.unwrap();
     let recorder = Recorder::default();
     let device = Device {
-        template: r"G={sim.gear};X={absent|NA}\r\n".into(),
+        template: r"G={sim.gear};X={absent};Y={absent|NA}\r\n".into(),
         frequency_hz: 10,
         ..Default::default()
     };
@@ -25,7 +27,7 @@ async fn simulation_to_bytes_skips_missed_ticks_and_stops() {
     .unwrap();
     time::advance(Duration::from_millis(1)).await;
     yield_now().await;
-    assert_eq!(recorder.messages(), [b"G=false;X=NA\r\n"]);
+    assert_eq!(recorder.messages(), [b"G=false;X=null;Y=NA\r\n"]);
     time::advance(Duration::from_secs(1)).await;
     yield_now().await;
     assert_eq!(recorder.messages().len(), 2);
@@ -35,35 +37,36 @@ async fn simulation_to_bytes_skips_missed_ticks_and_stops() {
     assert_eq!(recorder.messages().len(), 2);
     let mut other = device.clone();
     other.template = "{missing}".into();
-    let log = Monitor::default();
-    let bad = Worker::connect(other, rx.clone(), log.clone(), recorder.clone()).unwrap();
-    let good = Worker::connect(device, rx.clone(), log.clone(), recorder.clone()).unwrap();
+    let null_recorder = Recorder::default();
+    let null_worker =
+        Worker::connect(other, rx.clone(), Monitor::default(), null_recorder.clone()).unwrap();
+    let good = Worker::connect(device, rx.clone(), Monitor::default(), recorder.clone()).unwrap();
     for _ in 0..40 {
         time::advance(Duration::from_millis(100)).await;
         yield_now().await;
     }
     assert_eq!(recorder.messages().len(), 32);
     assert!(good.stats.borrow().messages >= 39);
-    assert_eq!(bad.stats.borrow().messages, 0);
-    assert!(log.recent().iter().any(|s| s.starts_with("Skipped ")));
+    assert!(null_worker.stats.borrow().messages >= 39);
+    assert_eq!(null_recorder.messages(), [b"null"; 32]);
     good.close().await;
-    bad.close().await;
+    null_worker.close().await;
     drop(rx);
     source.await.unwrap();
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn native_serial_worker_writes_to_a_pseudoterminal() {
-    use tokio::io::AsyncReadExt;
+async fn native_serial_worker_reports_missing_values_and_recovers() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio_serial::{SerialPort, SerialStream};
-    let (mut master, slave) = SerialStream::pair().unwrap();
+    let (master, slave) = SerialStream::pair().unwrap();
     let port = slave.name().unwrap();
     drop(slave);
-    let (_tx, rx) = store();
+    let (tx, rx) = store();
     let device = Device {
         port,
-        template: r"A\nB".into(),
+        template: r"SPEED={speed}\n".into(),
         ..Default::default()
     };
     let worker = Worker::connect(device, rx, Monitor::default(), Recorder::default()).unwrap();
@@ -75,12 +78,37 @@ async fn native_serial_worker_writes_to_a_pseudoterminal() {
     })
     .await
     .unwrap();
-    let mut bytes = [0; 3];
-    time::timeout(Duration::from_secs(1), master.read_exact(&mut bytes))
+    let mut reader = BufReader::new(master);
+    for (speed, expected) in [
+        (Some(42), b"SPEED=42\n".as_slice()),
+        (None, b"SPEED=null\n".as_slice()),
+        (Some(0), b"SPEED=0\n".as_slice()),
+    ] {
+        let mut frame = Snapshot::status(State::Streaming);
+        frame.received = Some(std::time::Instant::now());
+        if let Some(speed) = speed {
+            frame.fields.insert(
+                "speed".into(),
+                Property {
+                    kind: "uint64",
+                    value: Value::Unsigned(speed),
+                },
+            );
+        }
+        tx.send_replace(frame.into());
+        time::timeout(Duration::from_secs(1), async {
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                assert_ne!(reader.read_until(b'\n', &mut line).await.unwrap(), 0);
+                if line == expected {
+                    break;
+                }
+            }
+        })
         .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(&bytes, b"A\nB");
+        .unwrap_or_else(|_| panic!("Did not receive {}", String::from_utf8_lossy(expected)));
+    }
     worker.close().await;
 }
 
@@ -129,7 +157,7 @@ async fn lifecycle_blocks_are_ordered_and_sent_only_once() {
     let (_tx, frames) = store();
     let recorder = Recorder::default();
     let device = Device {
-        after_open: r"HELLO\nSYNC\r\n".into(),
+        after_open: r"HELLO={missing}\nSYNC\r\n".into(),
         before_close: r"RESET\n".into(),
         template: "DATA".into(),
         open_delay_ms: 1200,
@@ -144,7 +172,7 @@ async fn lifecycle_blocks_are_ordered_and_sent_only_once() {
     worker.request_stop();
     worker.close().await;
     let messages = recorder.messages();
-    assert_eq!(messages.first().unwrap(), b"HELLO\nSYNC\r\n");
+    assert_eq!(messages.first().unwrap(), b"HELLO=null\nSYNC\r\n");
     assert!(messages[1..messages.len() - 1].iter().all(|m| m == b"DATA"));
     assert_eq!(messages.last().unwrap(), b"RESET\n");
 }
@@ -199,7 +227,7 @@ async fn unplug_while_idle_then_reopen_the_same_path() {
     let (tx, frames) = store();
     let device = Device {
         port: port.to_str().unwrap().into(),
-        template: r"SPEED={speed}\n".into(),
+        template: "{speed|}".into(),
         frequency_hz: 1,
         after_open: r"INIT\n".into(),
         before_close: r"RESET\n".into(),
@@ -222,19 +250,19 @@ async fn unplug_while_idle_then_reopen_the_same_path() {
         stats.wait_for(|s| s.connected).await.unwrap();
         second.read_exact(&mut init).await.unwrap();
         assert_eq!(&init, b"INIT\n");
-        let mut frame = scta_core::Snapshot::status(scta_core::State::Streaming);
+        let mut frame = Snapshot::status(State::Streaming);
         frame.received = Some(std::time::Instant::now());
         frame.fields.insert(
             "speed".into(),
-            scta_core::Property {
+            Property {
                 kind: "uint64",
-                value: scta_core::Value::Unsigned(42),
+                value: Value::Unsigned(42),
             },
         );
         tx.send_replace(frame.into());
-        let mut data = [0; 9];
+        let mut data = [0; 2];
         second.read_exact(&mut data).await.unwrap();
-        assert_eq!(&data, b"SPEED=42\n");
+        assert_eq!(&data, b"42");
         worker.close().await;
         let mut reset = [0; 6];
         second.read_exact(&mut reset).await.unwrap();
