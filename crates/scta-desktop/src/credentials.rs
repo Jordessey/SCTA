@@ -60,12 +60,22 @@ mod native {
     use super::*;
     use keyring::{Entry, Error};
 
+    // Windows can lose updates when persisted credentials are accessed concurrently,
+    // even when their target names differ. Serialize this process's vault calls.
+    // https://github.com/open-source-cooperative/keyring-rs/issues/163
+    #[cfg(windows)]
+    static WINDOWS_VAULT_ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn entry(path: &Path) -> Result<Entry> {
         Entry::new("SCTA Game Telemetry", &path.to_string_lossy())
             .context("Could not open the OS credential store")
     }
 
     pub fn read(path: &Path) -> Result<Option<String>> {
+        #[cfg(windows)]
+        let _access = WINDOWS_VAULT_ACCESS
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Windows credential store access lock was poisoned"))?;
         match entry(path)?.get_password() {
             Ok(passphrase) => Ok(Some(passphrase)),
             Err(Error::NoEntry) => Ok(None),
@@ -74,6 +84,10 @@ mod native {
     }
 
     pub fn write(path: &Path, value: Option<&str>) -> Result<()> {
+        #[cfg(windows)]
+        let _access = WINDOWS_VAULT_ACCESS
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Windows credential store access lock was poisoned"))?;
         let entry = entry(path)?;
         match value {
             Some(passphrase) => entry
@@ -90,6 +104,35 @@ mod native {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_vault_entries_round_trip_and_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::thread::scope(|scope| {
+            for worker in 0..8 {
+                scope.spawn(move || {
+                    let path = root.join(format!("worker-{worker}.json"));
+                    for iteration in 0..20 {
+                        let value = format!("test-only-passphrase-{worker}-{iteration}");
+                        native::write(&path, Some(&value)).unwrap();
+                        assert_eq!(
+                            native::read(&path).unwrap().as_deref(),
+                            Some(value.as_str())
+                        );
+                        native::write(&path, None).unwrap();
+                        assert_eq!(native::read(&path).unwrap(), None);
+                    }
+                });
+            }
+        });
+        for worker in 0..8 {
+            assert_eq!(
+                native::read(&root.join(format!("worker-{worker}.json"))).unwrap(),
+                None
+            );
+        }
+    }
 
     #[test]
     fn remembers_passphrase_in_the_windows_vault_and_can_remove_it() {

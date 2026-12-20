@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Serialize Windows credential store access to prevent concurrent calls from losing saved passphrase updates or removals.
+
 - Update the desktop UI to eframe 0.38, including background polling while the window is hidden.
 
 ## 0.3.1
