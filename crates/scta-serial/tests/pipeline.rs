@@ -244,3 +244,62 @@ async fn unplug_while_idle_then_reopen_the_same_path() {
     .await
     .unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn simultaneous_serial_devices_have_independent_rx_tx_and_recovery() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_serial::{SerialPort, SerialStream};
+    let (_source, frames) = store();
+    let open = |name: &str, open_delay_ms, template: &str| {
+        let (master, slave) = SerialStream::pair().unwrap();
+        let device = Device {
+            name: name.into(),
+            port: slave.name().unwrap(),
+            open_delay_ms,
+            template: template.into(),
+            ..Device::default()
+        };
+        let monitor = Monitor::default();
+        let worker =
+            Worker::connect(device, frames.clone(), monitor.clone(), Recorder::default()).unwrap();
+        (master, worker, monitor)
+    };
+    time::timeout(Duration::from_secs(8), async {
+        let (mut a, mut alpha, a_log) = open("A", 3000, "A");
+        let (mut b, mut beta, b_log) = open("B", 0, "B");
+        alpha.stats.wait_for(|s| s.connected).await.unwrap();
+        beta.stats.wait_for(|s| s.connected).await.unwrap();
+        a.write_all(b"REA").await.unwrap();
+        a.write_all(b"DY\r\n").await.unwrap();
+        b.write_all(b"B online").await.unwrap();
+        while b_log.received().is_empty() || a_log.received().is_empty() {
+            time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(alpha.stats.borrow().messages, 0);
+        assert_eq!(alpha.stats.borrow().received_bytes, 7);
+        assert_eq!(a_log.received(), ["RX A: READY"]);
+        assert_eq!(b_log.received(), ["RX B: B online"]);
+        assert_eq!(a.read_u8().await.unwrap(), b'A');
+        assert_eq!(b.read_u8().await.unwrap(), b'B');
+        drop(a);
+        alpha
+            .stats
+            .wait_for(|s| s.retry_in.is_some())
+            .await
+            .unwrap();
+        let previous = beta.stats.borrow().messages;
+        b.write_all(b"STILL HERE\n").await.unwrap();
+        beta.stats
+            .wait_for(|s| s.messages > previous && s.received_bytes == 19)
+            .await
+            .unwrap();
+        assert_eq!(b_log.received(), ["RX B: STILL HERE", "RX B: B online"]);
+        assert_eq!(a_log.received(), ["RX A: READY"]);
+        alpha.close().await;
+        assert!(beta.stats.borrow().connected);
+        beta.close().await;
+    })
+    .await
+    .unwrap();
+}

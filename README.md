@@ -1,13 +1,13 @@
 # Star Citizen Telemetry Agent
 
-SCTA v0.2.0 is a standalone Rust desktop application for sending telemetry to a cockpit instrument over a serial port. Each configured session supports one periodic UTF-8 message, automatic reconnection and two optional connection messages. It starts in simulator mode with serial output disconnected.
+SCTA v0.3.0 is a standalone Rust desktop application that sends Star Citizen telemetry to cockpit instruments and displays diagnostic replies from each serial device. One game connection feeds all connected instruments. On first launch SCTA starts in simulator mode with serial output disconnected.
 
 ## Try the simulator
 
 1. Start `scta-desktop.exe` on Windows x64, or run `cargo run --locked -p scta-desktop` from a source checkout with stable Rust.
 2. Open **Telemetry** to see the changing simulator fields. Click a field path to copy it.
-3. Open **Serial device**. Keep the **Mock recorder** port and the default template, or enter `SPEED={sim.speed:0.0}\r\n`. Compare the escaped preview with the hexadecimal byte preview.
-4. Choose a transmission frequency from 1 to 60 Hz and click **Connect serial**. The message count, byte count and recent traffic update as SCTA writes. Click **Disconnect serial** before changing the output or source.
+3. Open **Serial devices**. Keep the **Mock recorder** port and the default template, or enter `SPEED={sim.speed:0.0}\r\n`. Compare the escaped preview with the hexadecimal byte preview.
+4. Choose a transmission frequency from 1 to 60 Hz and click **Connect serial**. The message count, byte count and recent traffic update as SCTA writes. Click **Disconnect serial** before editing that device. Disconnect all devices before changing the telemetry source.
 5. Use **Save settings** to retain your selections across launches.
 
 ## Connect a game or device
@@ -18,6 +18,14 @@ Choose a field from the live explorer. For example, the official 5.0.4 schema de
 
 Select a discovered COM port or type its port name and choose the hardware's baud rate. The initial serial format is 8 data bits, no parity, one stop bit, no flow control. SCTA sends exactly the rendered UTF-8 bytes. A 60 Hz output can repeat a slower source's most recent frame.
 
+## Run multiple instruments and read their replies
+
+In **Serial devices**, configure the first instrument and click **Connect serial**. Click **Add device**, give the second instrument a name, select its own port and baud rate, and connect it. Use the device selector to switch between instruments while they keep running. Each has its own template, send rate, connection messages and reconnect settings. **Save settings** retains the full list. Disconnect a device to edit or remove it.
+
+SCTA has no fixed device-count limit. Each physical instrument needs an available serial port. Practical capacity depends on the host, USB connections, baud rates and traffic volume.
+
+In **Diagnostics**, choose **Device traffic**, select an instrument and check **Received only**. For a quick Uno test, use `Serial.println("READY");` in your sketch after `Serial.begin(9600);` and choose 9600 baud in SCTA. Replies are visible even during the open delay. The last 128 received entries are kept per device, so outgoing telemetry cannot displace them. The mock recorder captures outgoing writes only.
+
 ## Reconnect and send device commands
 
 Select **Automatically reconnect to this port** to recover after unplugging the board. SCTA retries the same configured COM port. **Disconnect serial** also cancels a pending retry.
@@ -26,7 +34,7 @@ Under **Connection messages**, enter one optional block for **After port opens**
 
 ## Data and support
 
-Telemetry stays in memory in this application and is sent to the local serial output you select. Closing SCTA clears the diagnostic history and in-memory game passphrase. Settings JSON contains the source, socket address, device and template. **Save settings** shows the file path. Remove that file to restore defaults. The app sends no analytics.
+Telemetry stays in memory in this application and is sent to the local serial outputs you select. Closing SCTA clears the diagnostic history and in-memory game passphrase. Settings JSON contains the source, socket address and the settings for each device. **Save settings** shows the file path. Remove that file to restore defaults. The app sends no analytics.
 
 This independent project uses unchanged schemas from Cloud Imperium Games. The SDK licence and upstream notice are in [proto](proto/). This project is not endorsed by Cloud Imperium Games or Roberts Space Industries. For project support or privacy questions, contact the maintainer through [the repository](https://github.com/Jordessey/SCTA).
 

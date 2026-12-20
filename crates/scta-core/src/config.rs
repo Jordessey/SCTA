@@ -104,7 +104,6 @@ impl Config {
             "Unsupported configuration version {}",
             self.schema_version
         );
-        ensure!(!self.devices.is_empty(), "Configuration needs a device");
         for device in &self.devices {
             device.validate()?;
         }
@@ -155,6 +154,14 @@ mod tests {
         config.devices[0].open_delay_ms = 1500;
         config.devices[0].after_open = "HELLO".into();
         config.devices[0].before_close = "RESET".into();
+        config.devices.push(Device {
+            name: "Second instrument".into(),
+            port: "COM15".into(),
+            ..Device::default()
+        });
+        config.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), config);
+        config.devices.clear();
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
         config.schema_version = 2;

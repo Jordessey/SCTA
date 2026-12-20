@@ -1,4 +1,6 @@
 //! One periodic writer per connected device. No outbound backlog.
+mod receive;
+
 use anyhow::{Context, Result};
 use scta_core::{
     Monitor, Receiver,
@@ -71,6 +73,7 @@ impl AsyncWrite for Recorder {
 pub struct Stats {
     pub connected: bool,
     pub retry_in: Option<Duration>,
+    pub received_bytes: u64,
     pub messages: u64,
     pub bytes: u64,
     pub error: Option<String>,
@@ -248,15 +251,26 @@ impl Session {
     }
 
     async fn connected(&self, output: &mut Output, stop: &mut oneshot::Receiver<()>) -> Result<()> {
-        if self.device.open_delay_ms > 0 {
-            tokio::select! {
-                biased;
-                _ = &mut *stop => return Ok(()),
-                _ = time::sleep(Duration::from_millis(self.device.open_delay_ms.into())) => {}
-            }
+        let mut lines = receive::Lines::new(&self.monitor, &self.device.name);
+        let result = self.exchange(output, stop, &mut lines).await;
+        lines.flush();
+        result
+    }
+
+    async fn exchange(
+        &self,
+        output: &mut Output,
+        stop: &mut oneshot::Receiver<()>,
+        lines: &mut receive::Lines<'_>,
+    ) -> Result<()> {
+        let boot = time::sleep(Duration::from_millis(self.device.open_delay_ms.into()));
+        let idle = time::sleep(Duration::ZERO);
+        tokio::pin!(boot, idle);
+        let mut started = self.device.open_delay_ms == 0;
+        if started {
+            self.send_block(output, &self.after_open, "after open")
+                .await?;
         }
-        self.send_block(output, &self.after_open, "after open")
-            .await?;
         let mut ticks = time::interval(Duration::from_secs_f64(
             1.0 / f64::from(self.device.frequency_hz),
         ));
@@ -264,10 +278,17 @@ impl Session {
         let mut last_error = None;
         let mut buffer = [0; 512];
         loop {
+            // A slow port can have a TX tick ready after every write. Fair selection
+            // gives incoming diagnostics a turn even at that throughput limit.
             tokio::select! {
-                biased;
                 _ = &mut *stop => return Ok(()),
-                _ = ticks.tick() => {
+                _ = &mut boot, if !started => {
+                    self.send_block(output, &self.after_open, "after open").await?;
+                    started = true;
+                    ticks.reset_immediately();
+                }
+                _ = &mut idle, if lines.pending() => lines.flush(),
+                _ = ticks.tick(), if started => {
                     let frame = self.frames.borrow().clone();
                     match self.periodic.render(&frame) {
                         Ok(text) => {
@@ -284,7 +305,11 @@ impl Session {
                     }
                 }
                 result = output.read(&mut buffer) => {
-                    anyhow::ensure!(result.context("Serial read failed")? != 0, "Serial port closed");
+                    let count = result.context("Serial read failed")?;
+                    anyhow::ensure!(count != 0, "Serial port closed");
+                    self.stats.send_modify(|s| s.received_bytes += count as u64);
+                    lines.feed(&buffer[..count]);
+                    idle.as_mut().reset(time::Instant::now() + Duration::from_millis(250));
                 }
             }
         }

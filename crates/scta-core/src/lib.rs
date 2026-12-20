@@ -77,22 +77,54 @@ pub fn store() -> (Publisher, Receiver) {
 }
 
 #[derive(Clone, Default)]
-pub struct Monitor(Arc<Mutex<VecDeque<String>>>);
+pub struct Monitor(Arc<Mutex<History>>);
+
+#[derive(Default)]
+struct History {
+    events: VecDeque<String>,
+    received: VecDeque<String>,
+}
+
+fn retain(queue: &mut VecDeque<String>, message: String) {
+    if queue.len() == 128 {
+        queue.pop_front();
+    }
+    queue.push_back(message);
+}
 
 impl Monitor {
     pub fn push(&self, message: impl AsRef<str>) {
-        let message: String = message.as_ref().chars().take(512).collect();
+        self.record(message.as_ref(), false);
+    }
+
+    pub fn push_received(&self, message: impl AsRef<str>) {
+        self.record(message.as_ref(), true);
+    }
+
+    fn record(&self, message: &str, received: bool) {
+        let message: String = message.chars().take(512).collect();
         tracing::debug!(event = %message);
         let mut history = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if history.len() == 128 {
-            history.pop_front();
+        if received {
+            retain(&mut history.received, message.clone());
         }
-        history.push_back(message);
+        retain(&mut history.events, message);
     }
     pub fn recent(&self) -> Vec<String> {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .events
+            .iter()
+            .rev()
+            .cloned()
+            .collect()
+    }
+    pub fn received(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .received
             .iter()
             .rev()
             .cloned()
@@ -106,9 +138,11 @@ mod tests {
     #[test]
     fn history_is_bounded_in_size_and_order() {
         let m = Monitor::default();
+        m.push_received("READY");
         for i in 0..150 {
             m.push(i.to_string());
         }
+        assert_eq!(m.received(), ["READY"]);
         let entries = m.recent();
         assert_eq!(
             (entries.len(), entries[0].as_str(), entries[127].as_str()),
