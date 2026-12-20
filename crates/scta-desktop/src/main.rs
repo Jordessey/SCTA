@@ -222,6 +222,10 @@ impl App {
                 ui.label("Baud rate");
                 ui.add(egui::DragValue::new(&mut device.baud_rate).range(1..=u32::MAX));
                 ui.end_row();
+                ui.label("After opening, wait");
+                ui.add(egui::DragValue::new(&mut device.open_delay_ms).range(0..=30000).suffix(" ms"))
+                    .on_hover_text("Allows a board that resets on serial open to finish booting.");
+                ui.end_row();
                 ui.label("Transmission rate");
                 ui.add(
                     egui::DragValue::new(&mut device.frequency_hz)
@@ -229,6 +233,17 @@ impl App {
                         .suffix(" Hz"),
                 );
                 ui.end_row();
+            });
+            ui.checkbox(&mut device.auto_reconnect, "Automatically reconnect to this port");
+            egui::CollapsingHeader::new("Connection messages").show(ui, |ui| {
+                for (label, block) in [
+                    ("After port opens", &mut device.after_open),
+                    ("Before SCTA disconnects", &mut device.before_close),
+                ] {
+                    ui.label(label);
+                    ui.add(egui::TextEdit::multiline(block).code_editor().desired_rows(2).desired_width(f32::INFINITY));
+                }
+                ui.small("Each optional block is sent once. Include any line endings your device expects.");
             });
             if ui
                 .add_enabled(self.scan.is_none(), egui::Button::new("Refresh ports"))
@@ -295,19 +310,21 @@ impl App {
                 Recorder::default(),
             ) {
                 Ok(w) => self.worker = Some(w),
-                Err(e) => self.notice = e.to_string(),
+                Err(e) => self.notice = format!("{e:#}"),
             }
         }
         if let Some(w) = &self.worker {
             let s = w.stats.borrow();
             ui.label(format!(
                 "{}  ·  {} messages  ·  {} bytes",
-                if s.connected {
-                    "Connected"
+                if let Some(delay) = s.retry_in {
+                    format!("Waiting to reconnect ({} s interval)", delay.as_secs())
+                } else if s.connected {
+                    "Connected".into()
                 } else if w.finished() {
-                    "Disconnected"
+                    "Disconnected".into()
                 } else {
-                    "Opening"
+                    "Opening".into()
                 },
                 s.messages,
                 s.bytes

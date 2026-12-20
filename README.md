@@ -1,6 +1,6 @@
 # Star Citizen Telemetry Agent
 
-SCTA v0.1.0 is a standalone Rust desktop application for sending telemetry to a cockpit instrument over a serial port. The first milestone provides one editable device and one periodic UTF-8 message. It starts in simulator mode with serial output disconnected.
+SCTA v0.2.0 is a standalone Rust desktop application for sending telemetry to a cockpit instrument over a serial port. Each configured session supports one periodic UTF-8 message, automatic reconnection and two optional connection messages. It starts in simulator mode with serial output disconnected.
 
 ## Try the simulator
 
@@ -17,6 +17,12 @@ Enable **Game Telemetry** in Star Citizen's **Options → Comms, FOIP, VR & Head
 Choose a field from the live explorer. For example, the official 5.0.4 schema defines `header.sequence`, so `SEQ={header.sequence}\n` sends the game's frame number. The simulator uses its own `sim.*` paths.
 
 Select a discovered COM port or type its port name and choose the hardware's baud rate. The initial serial format is 8 data bits, no parity, one stop bit, no flow control. SCTA sends exactly the rendered UTF-8 bytes. A 60 Hz output can repeat a slower source's most recent frame.
+
+## Reconnect and send device commands
+
+Select **Automatically reconnect to this port** to recover after unplugging the board. SCTA retries the same configured COM port. **Disconnect serial** also cancels a pending retry.
+
+Under **Connection messages**, enter one optional block for **After port opens** and one for **Before SCTA disconnects**. For example, a board whose firmware recognizes a line containing `RESET` could use `RESET\n` as its closing block. The Arduino sketch must implement that command. If the board reboots when the COM port opens, set **After opening, wait** to its boot time before sending the opening block or periodic telemetry.
 
 ## Data and support
 
