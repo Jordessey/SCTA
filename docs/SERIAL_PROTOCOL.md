@@ -33,7 +33,7 @@ Each device retains 128 recent traffic and connection events and a separate hist
 
 ## Game action commands
 
-With a live game connection, enable **Accept game action commands** on the device before connecting it. This setting is off by default. The **Actions** tab shows the action IDs reported by the current game session.
+Enable **Game Telemetry Actions** in Star Citizen. In SCTA, connect the **Live game** source and enable **Accept game action commands** on the device before connecting it. The device setting is off by default. The **Actions** tab shows the action IDs reported by the current game session.
 
 | Incoming line | Result |
 | --- | --- |

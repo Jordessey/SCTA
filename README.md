@@ -34,7 +34,7 @@ Under **Connection messages**, enter one optional block for **After port opens**
 
 ## Trigger game actions from a serial device
 
-Connect the **Live game** source and open **Actions** to see the IDs the game reports, their categories and whether they support holding. Click an ID to copy its serial command. In **Serial devices**, select **Accept game action commands** for the device before connecting it.
+In Star Citizen, enable **Game Telemetry Actions** under **Options → Comms, FOIP, VR & Head Tracking**. Connect the **Live game** source and open **Actions** to see the IDs the game reports, their categories and whether they support holding. Click an ID to copy its serial command. In **Serial devices**, select **Accept game action commands** for the device before connecting it.
 
 Have the device send a line such as `ACTION v_invoke_ping` when its button is pressed, if that action appears in your catalog. For Arduino, `Serial.println("ACTION v_invoke_ping");` sends the command and its line ending. See the request and game result in **Diagnostics → Device traffic**. [Serial action protocol](docs/SERIAL_PROTOCOL.md#game-action-commands)
 

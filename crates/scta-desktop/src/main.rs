@@ -170,11 +170,13 @@ impl App {
             Ok(actions) => actions,
             Err(reason) => {
                 ui.label(reason.as_ref());
+                ui.small("Enable Game Telemetry Actions in Star Citizen’s telemetry options.");
                 return;
             }
         };
         if actions.is_empty() {
             ui.label("The game reported no triggerable actions.");
+            ui.small("Enable Game Telemetry Actions in Star Citizen’s telemetry options.");
             return;
         }
         ui.horizontal(|ui| {
