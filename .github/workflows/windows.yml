@@ -47,7 +47,7 @@ jobs:
             foreach ($file in $files) { Get-Content -Raw -LiteralPath $file.FullName }
           }
           $notices | Set-Content package/THIRD_PARTY_NOTICES.txt -Encoding utf8
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: SCTA-windows-x64
           path: package/
@@ -80,7 +80,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 4
         run: ./installer/smoke-test.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: SCTA-Setup-windows-x64
           path: dist/SCTA-Setup-windows-x64.exe
