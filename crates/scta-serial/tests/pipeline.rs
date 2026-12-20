@@ -112,6 +112,50 @@ async fn native_serial_worker_reports_missing_values_and_recovers() {
     worker.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn native_serial_action_commands_require_device_opt_in() {
+    use tokio::io::AsyncWriteExt;
+    use tokio_serial::{SerialPort, SerialStream};
+
+    for enabled in [false, true] {
+        let (mut master, slave) = SerialStream::pair().unwrap();
+        let device = Device {
+            port: slave.name().unwrap(),
+            accept_game_actions: enabled,
+            template: String::new(),
+            ..Device::default()
+        };
+        let (_tx, frames) = store();
+        let monitor = Monitor::default();
+        let mut worker =
+            Worker::connect(device, frames, monitor.clone(), Recorder::default()).unwrap();
+        time::timeout(Duration::from_secs(3), async {
+            worker.stats.wait_for(|s| s.connected).await.unwrap();
+            drop(slave);
+            master.write_all(b"ACT").await.unwrap();
+            master.write_all(b"ION v_invoke_ping\r\n").await.unwrap();
+            while monitor.received().is_empty() {
+                time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            monitor.received(),
+            ["RX Instrument panel: ACTION v_invoke_ping"]
+        );
+        assert_eq!(
+            monitor
+                .recent()
+                .iter()
+                .any(|line| { line == "Action v_invoke_ping: live game actions are unavailable" }),
+            enabled
+        );
+        worker.close().await;
+    }
+}
+
 #[tokio::test]
 async fn unavailable_port_reports_failure_and_allows_a_new_connection() {
     let (_source, frames) = store();

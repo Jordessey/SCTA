@@ -7,3 +7,5 @@ The core crate owns typed snapshot values, connection state, configuration and d
 The desktop owns a list of device panels. Each panel holds its own configuration, worker handle, preview and bounded diagnostic histories. The selected panel controls what is displayed while all active workers continue independently. Simulated fields use a separate namespace. Credentials live only in memory. The desktop prevents two active or retrying workers from claiming the same physical port.
 
 Each serial worker owns its reconnect loop. A successful open starts a new session on the configured port. Opening, periodic and closing writes share one writer, and the stop signal interrupts reconnect waits. The same task reads and frames incoming diagnostic text and detects a lost port even when a template produces no periodic bytes.
+
+The live source owns the game action catalog and its authenticated client. Serial devices with action commands enabled dispatch complete lines through that client and continue exchanging serial data while the action RPC runs. Each port has one in-flight action and no action backlog. Closing the serial session cancels its pending request.

@@ -4,10 +4,16 @@ use api::{
     *,
 };
 use scta_core::{Receiver, store};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::{net::TcpListener, sync::mpsc};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+use tokio::{
+    net::TcpListener,
+    sync::{Notify, mpsc},
+};
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
-use tonic::{Response, Status, transport::Server};
+use tonic::{Request, Response, Status, transport::Server};
 
 #[test]
 fn descriptor_preserves_presence_default_values_repetition_and_enums() {
@@ -38,8 +44,22 @@ fn descriptor_preserves_presence_default_values_repetition_and_enums() {
     assert!(!fields.keys().any(|k| k.starts_with("vehicle.")));
 }
 
-#[derive(Default)]
-struct Fixture(AtomicUsize);
+#[derive(Clone, Default)]
+struct Fixture {
+    sessions: Arc<AtomicUsize>,
+    lists: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<TriggerGameActionRequest>>>,
+    close_stream: Option<Arc<Notify>>,
+}
+
+fn auth_error<T>(request: &Request<T>) -> Option<Status> {
+    let token = request
+        .metadata()
+        .get("authorization")
+        .and_then(|m| m.to_str().ok());
+    (token != Some("Bearer fixture")).then(|| Status::unauthenticated("Incorrect test passphrase"))
+}
+
 #[tonic::async_trait]
 impl GameTelemetryService for Fixture {
     type TelemetryStreamStream = ReceiverStream<Result<TelemetryStreamResponse, Status>>;
@@ -47,15 +67,11 @@ impl GameTelemetryService for Fixture {
         &self,
         request: Request<TelemetryStreamRequest>,
     ) -> Result<Response<Self::TelemetryStreamStream>, Status> {
-        if request
-            .metadata()
-            .get("authorization")
-            .and_then(|m| m.to_str().ok())
-            != Some("Bearer fixture")
-        {
-            return Err(Status::unauthenticated("Incorrect test passphrase"));
+        if let Some(error) = auth_error(&request) {
+            return Err(error);
         }
-        let n = self.0.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+        let n = self.sessions.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+        let close_stream = self.close_stream.clone();
         let (tx, rx) = mpsc::channel(1);
         tokio::spawn(async move {
             let frame = TelemetryStreamResponse {
@@ -66,22 +82,55 @@ impl GameTelemetryService for Fixture {
                 ..Default::default()
             };
             if tx.send(Ok(frame)).await.is_ok() {
-                time::sleep(Duration::from_millis(100)).await;
+                if let Some(close_stream) = close_stream {
+                    close_stream.notified().await;
+                } else {
+                    time::sleep(Duration::from_millis(100)).await;
+                }
             }
         });
         Ok(Response::new(ReceiverStream::new(rx)))
     }
     async fn list_triggerable_actions(
         &self,
-        _: Request<ListTriggerableActionsRequest>,
+        request: Request<ListTriggerableActionsRequest>,
     ) -> Result<Response<ListTriggerableActionsResponse>, Status> {
-        Err(Status::unimplemented("fixture"))
+        if let Some(error) = auth_error(&request) {
+            return Err(error);
+        }
+        if self.close_stream.is_none() {
+            return Err(Status::unimplemented("fixture"));
+        }
+        let action = |name: &str, holdable| TriggerableAction {
+            action_name: name.into(),
+            category: "Vehicle".into(),
+            holdable,
+        };
+        let actions = if self.lists.fetch_add(1, Ordering::SeqCst) == 0 {
+            vec![action("v_invoke_ping", true), action("v_gear", false)]
+        } else {
+            vec![action("v_lights", false)]
+        };
+        Ok(Response::new(ListTriggerableActionsResponse { actions }))
     }
     async fn trigger_game_action(
         &self,
-        _: Request<TriggerGameActionRequest>,
+        request: Request<TriggerGameActionRequest>,
     ) -> Result<Response<TriggerGameActionResponse>, Status> {
-        Err(Status::unimplemented("fixture"))
+        if let Some(error) = auth_error(&request) {
+            return Err(error);
+        }
+        let command = request.into_inner();
+        let status = if command.action_name == "v_gear" {
+            TriggerGameActionStatus::MapInactive
+        } else {
+            TriggerGameActionStatus::Ok
+        };
+        self.requests.lock().unwrap().push(command);
+        Ok(Response::new(TriggerGameActionResponse {
+            status: status as i32,
+            message: String::new(),
+        }))
     }
 }
 
@@ -108,7 +157,7 @@ async fn authenticated_stream_disconnect_reconnect_and_bad_passphrase() {
     );
     let (tx, mut rx) = store();
     let log = Monitor::default();
-    let client = tokio::spawn(live(address, "fixture".into(), tx, log.clone()));
+    let (client, _) = start_live(address, "fixture".into(), tx, log.clone());
     wait_for(&mut rx, |s| s.fresh()).await;
     wait_for(&mut rx, |s| {
         matches!(s.state, State::Disconnected(_)) && s.fields.is_empty()
@@ -126,13 +175,89 @@ async fn authenticated_stream_disconnect_reconnect_and_bad_passphrase() {
         .unwrap()
         .unwrap();
     let (tx, rx) = store();
-    time::timeout(
-        Duration::from_secs(2),
-        live(address, "invalid-test-secret".into(), tx, log.clone()),
-    )
-    .await
-    .unwrap();
+    let (client, _) = start_live(address, "invalid-test-secret".into(), tx, log.clone());
+    time::timeout(Duration::from_secs(2), client)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(matches!(&rx.borrow().state, State::Disconnected(_)));
     assert!(!log.recent().join(" ").contains("invalid-test-secret"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn discovers_and_triggers_actions_only_for_the_current_live_session() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let disconnect = Arc::new(Notify::new());
+    let fixture = Fixture {
+        close_stream: Some(disconnect.clone()),
+        ..Default::default()
+    };
+    let server = tokio::spawn(
+        Server::builder()
+            .add_service(GameTelemetryServiceServer::new(fixture.clone()))
+            .serve_with_incoming(TcpListenerStream::new(listener)),
+    );
+    let (tx, mut rx) = store();
+    let (client, actions) = start_live(address, "fixture".into(), tx, Monitor::default());
+    let wait_for_catalog = || async {
+        time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Ok(catalog) = actions.catalog() {
+                    break catalog;
+                }
+                time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let catalog = wait_for_catalog().await;
+    assert_eq!(catalog[0].action_name, "v_gear");
+    assert_eq!(catalog[1].action_name, "v_invoke_ping");
+    assert!(catalog[1].holdable);
+
+    assert!(actions.trigger("unknown", None).await.is_err());
+    assert!(actions.trigger("v_gear", Some(500)).await.is_err());
+    assert!(fixture.requests.lock().unwrap().is_empty());
+    actions.trigger("v_invoke_ping", None).await.unwrap();
+    actions.trigger("v_invoke_ping", Some(500)).await.unwrap();
+    let error = actions.trigger("v_gear", None).await.unwrap_err();
+    assert!(error.to_string().contains("MapInactive"));
+    {
+        let requests = fixture.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0].action_name, "v_invoke_ping");
+        assert_eq!(requests[0].hold_ms, None);
+        assert_eq!(requests[1].hold_ms, Some(500));
+    }
+    assert_eq!(fixture.lists.load(Ordering::SeqCst), 1);
+
+    let old_command = actions.trigger("v_invoke_ping", None);
+    disconnect.notify_one();
+    wait_for(&mut rx, |frame| {
+        matches!(frame.state, State::Disconnected(_))
+    })
+    .await;
+    assert!(actions.catalog().is_err());
+    assert!(actions.trigger("v_invoke_ping", None).await.is_err());
+    let catalog = wait_for_catalog().await;
+    assert_eq!(catalog[0].action_name, "v_lights");
+    assert!(
+        old_command
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("connection changed")
+    );
+    assert!(actions.trigger("v_invoke_ping", None).await.is_err());
+    actions.trigger("v_lights", None).await.unwrap();
+    assert_eq!(fixture.lists.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.requests.lock().unwrap().len(), 4);
+
+    client.abort();
+    assert!(client.await.unwrap_err().is_cancelled());
+    assert!(actions.catalog().is_err());
     server.abort();
 }

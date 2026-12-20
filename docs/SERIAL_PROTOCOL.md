@@ -29,4 +29,17 @@ When the simulated gear is false, `G={sim.gear}\r\n` renders as `G=false\r\n`, w
 
 SCTA starts reading when a native port opens, including during the boot delay. LF, CR and CRLF delimit messages. SCTA joins fragments across reads, displays a final fragment after 250 ms of input silence or when the session ends, and ignores empty lines. Each line retains its first 256 bytes. Invalid UTF-8 is displayed with replacement characters and control characters are escaped. The RX byte counter includes delimiters and discarded bytes.
 
-Each device retains 128 recent traffic and connection events and a separate history of 128 received messages. Both are in memory. RX text is displayed as diagnostic data. Counters span automatic reconnects and restart on a manual connection.
+Each device retains 128 recent traffic and connection events and a separate history of 128 received messages. Both are in memory. Counters span automatic reconnects and restart on a manual connection.
+
+## Game action commands
+
+Enable **Game Telemetry Actions** in Star Citizen. In SCTA, connect the **Live game** source and enable **Accept game action commands** on the device before connecting it. The device setting is off by default. The **Actions** tab shows the action IDs reported by the current game session.
+
+| Incoming line | Result |
+| --- | --- |
+| `ACTION <id>` | Tap the action. |
+| `ACTION <id> <hold_ms>` | Hold a holdable action for 1–10,000 ms. A duration of 0 sends a tap. |
+
+Use the exact action ID and end the command with LF, CR or CRLF. SCTA accepts complete UTF-8 command lines up to 256 bytes after the boot delay. Other incoming text and lines that time out or are truncated remain diagnostic data. Each device can have one action request in progress. Additional commands received while it is pending are dropped and logged.
+
+See the request and its outcome in **Diagnostics → Device traffic** with **Received only** unchecked. The game decides whether the current seat, menu or other context permits the action. Commands are sent once and discarded when the live session ends.

@@ -5,6 +5,7 @@ use scta_core::{
 };
 use scta_expressions::Template;
 use scta_serial::{Recorder, Worker};
+use scta_telemetry::GameActions;
 
 pub enum DeviceAction {
     None,
@@ -51,13 +52,18 @@ impl DevicePanel {
         )
     }
 
-    pub fn connect(&mut self, frames: Receiver) -> Result<(), String> {
+    pub fn connect(
+        &mut self,
+        frames: Receiver,
+        actions: Option<GameActions>,
+    ) -> Result<(), String> {
         self.worker = Some(
-            Worker::connect(
+            Worker::connect_with_actions(
                 self.config.clone(),
                 frames,
                 self.monitor.clone(),
                 Recorder::default(),
+                actions,
             )
             .map_err(|e| format!("{e:#}"))?,
         );
@@ -111,6 +117,11 @@ impl DevicePanel {
                 ui.end_row();
             });
             ui.checkbox(&mut device.auto_reconnect, "Automatically reconnect to this port");
+            ui.add_enabled(
+                device.port != MOCK_PORT,
+                egui::Checkbox::new(&mut device.accept_game_actions, "Accept game action commands"),
+            )
+            .on_hover_text("Allow this device to send ACTION commands to the live game.");
             egui::CollapsingHeader::new("Connection messages").show(ui, |ui| {
                 for (label, block) in [
                     ("After port opens", &mut device.after_open),
