@@ -685,18 +685,18 @@ impl App {
         self.save_device_changes();
     }
 
-    fn sidebar(&mut self, ctx: &egui::Context) {
-        let width = if ctx.content_rect().width() < 730. {
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let width = if ui.ctx().content_rect().width() < 730. {
             142.
         } else {
             188.
         };
-        egui::SidePanel::left("navigation")
+        egui::Panel::left("navigation")
             .resizable(false)
-            .exact_width(width)
+            .exact_size(width)
             .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(14))
             .show_separator_line(true)
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.add_space(4.);
                 ui.label(
                     RichText::new("SCTA")
@@ -750,15 +750,15 @@ impl App {
             });
     }
 
-    fn status_bar(&self, ctx: &egui::Context) {
+    fn status_bar(&self, ui: &mut egui::Ui) {
         let frame = self.frames.borrow().clone();
-        egui::TopBottomPanel::top("connection status")
+        egui::Panel::top("connection status")
             .frame(
                 egui::Frame::new()
                     .fill(theme::SURFACE)
                     .inner_margin(egui::Margin::symmetric(18, 9)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     egui::Frame::new()
                         .fill(theme::ACCENT_SURFACE)
@@ -799,7 +799,7 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
         if let Some(scan) = &mut self.scan {
             match scan.try_recv() {
                 Ok(result) => {
@@ -814,11 +814,14 @@ impl eframe::App for App {
             }
         }
         self.poll_settings();
-        self.sidebar(ctx);
-        self.status_bar(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.sidebar(ui);
+        self.status_bar(ui);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BACKGROUND).inner_margin(18))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.heading(self.tab.title());
                 ui.add_space(6.);
                 match self.tab {
@@ -832,8 +835,8 @@ impl eframe::App for App {
                     Tab::Updates => self.updates.show(ui),
                 }
             });
-        if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
-            ctx.request_repaint_after(Duration::from_millis(200));
+        if !ui.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -899,6 +902,69 @@ fn same_port(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn renders_each_tab_at_narrow_and_wide_window_sizes() {
+        let mut app = App::load(None, Monitor::default());
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        for width in [540., 1080.] {
+            for tab in [
+                Tab::Telemetry,
+                Tab::Actions,
+                Tab::Serial,
+                Tab::Diagnostics,
+                #[cfg(windows)]
+                Tab::Updates,
+            ] {
+                app.tab = tab;
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 740.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| eframe::App::ui(&mut app, ui, &mut frame),
+                );
+                assert!(!output.shapes.is_empty());
+                output.drop_without_applying_deltas();
+            }
+        }
+        app.source_task.take().unwrap().abort();
+    }
+
+    #[tokio::test]
+    async fn hidden_window_logic_processes_background_results() {
+        let mut app = App::load(None, Monitor::default());
+        let (scan_tx, scan_rx) = oneshot::channel();
+        scan_tx.send(Ok(vec!["test-port".into()])).unwrap();
+        app.scan = Some(scan_rx);
+        let (credential_tx, credential_rx) = oneshot::channel();
+        credential_tx.send(Ok(None)).unwrap();
+        app.credential_load = Some(credential_rx);
+
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .minimized = Some(true);
+        let mut frame = eframe::Frame::_new_kittest();
+        let _ = ctx.run_logic(&input, |ctx| {
+            assert!(ctx.input(|input| input.viewport().minimized.unwrap_or(false)));
+            eframe::App::logic(&mut app, ctx, &mut frame);
+        });
+
+        assert_eq!(app.ports, ["test-port"]);
+        assert!(app.scan.is_none());
+        assert!(app.credential_load.is_none());
+        assert_eq!(app.notice, "No saved passphrase for this game address.");
+        app.source_task.take().unwrap().abort();
+    }
 
     #[tokio::test]
     async fn restores_only_requested_devices_and_remembers_explicit_disconnect() {
