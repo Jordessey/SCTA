@@ -1,7 +1,10 @@
 //! Keep the Windows message loop and telemetry running while the window is hidden.
 use anyhow::{Context, Result, bail, ensure};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{mem::size_of, ptr::null};
+use std::{
+    mem::size_of,
+    ptr::{null, without_provenance},
+};
 use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -27,6 +30,7 @@ use windows_sys::{
 const MINIMIZE_TO_TRAY: u32 = WM_APP + 0x53;
 const TRAY_ICON_EVENT: u32 = WM_APP + 0x54;
 const TRAY_ICON_ID: u32 = 1;
+const APP_ICON_RESOURCE: usize = 1;
 const SUBCLASS_ID: usize = 1;
 const SHOW_COMMAND: usize = 1;
 const EXIT_COMMAND: usize = 2;
@@ -84,10 +88,14 @@ unsafe extern "system" fn window_proc(
                 notify(hwnd, NIM_DELETE);
                 RemoveWindowSubclass(hwnd, Some(window_proc), subclass_id);
             }
-            message if message as usize == taskbar_created && taskbar_created != 0 => {
-                if IsIconic(hwnd) != 0 && IsWindowVisible(hwnd) == 0 && !notify(hwnd, NIM_ADD) {
-                    restore(hwnd);
-                }
+            message
+                if message as usize == taskbar_created
+                    && taskbar_created != 0
+                    && IsIconic(hwnd) != 0
+                    && IsWindowVisible(hwnd) == 0
+                    && !notify(hwnd, NIM_ADD) =>
+            {
+                restore(hwnd);
             }
             _ => {}
         }
@@ -105,7 +113,11 @@ unsafe fn notify(hwnd: HWND, operation: NOTIFY_ICON_MESSAGE) -> bool {
     // The icon is a shared resource embedded in scta-desktop.exe.
     unsafe {
         if operation == NIM_ADD {
-            data.hIcon = LoadIconW(GetModuleHandleW(null()), 1_usize as *const u16);
+            // Win32 accepts the integer resource ID in the low word of this argument.
+            data.hIcon = LoadIconW(
+                GetModuleHandleW(null()),
+                without_provenance(APP_ICON_RESOURCE),
+            );
             if data.hIcon.is_null() {
                 return false;
             }

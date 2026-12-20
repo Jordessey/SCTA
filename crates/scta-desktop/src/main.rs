@@ -508,6 +508,7 @@ impl App {
     fn remember_device(&mut self, id: usize, device: Option<Device>) {
         if self.saved_settings.is_some() {
             self.pending_devices.insert(id, device);
+            self.save_device_changes();
         } else if self.path.is_some() {
             self.notice = "Save settings to remember serial connections.".into();
         }
