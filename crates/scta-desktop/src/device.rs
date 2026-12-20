@@ -187,6 +187,12 @@ impl DevicePanel {
                         stats.messages, stats.bytes, stats.received_bytes
                     ));
                 });
+                if !self.config.after_open.is_empty() {
+                    ui.weak(format!(
+                        "Opening messages written: {}",
+                        stats.opening_messages
+                    ));
+                }
                 if let Some(error) = &stats.error {
                     ui.colored_label(theme::ERROR, error);
                 }
@@ -207,7 +213,11 @@ impl DevicePanel {
                 {
                     self.compiled = Template::parse(template).map_err(|e| e.to_string());
                 }
+                let device_input_available = self.config.port != MOCK_PORT;
                 egui::CollapsingHeader::new("Connection messages").show(ui, |ui| {
+                    ui.label("Wait for device line");
+                    ui.add_enabled(device_input_available, egui::TextEdit::singleline(&mut self.config.ready_line).hint_text("Optional, e.g. READY"))
+                        .on_hover_text("Enter the exact line the board sends when ready, without its line ending. Leave blank to use only the boot delay.");
                     for (label, block) in [
                         ("After port opens", &mut self.config.after_open),
                         ("Before SCTA disconnects", &mut self.config.before_close),
@@ -215,7 +225,7 @@ impl DevicePanel {
                         ui.label(label);
                         ui.add(egui::TextEdit::multiline(block).code_editor().desired_rows(2).desired_width(f32::INFINITY));
                     }
-                    ui.weak("Each optional block is sent once. Include any line endings your device expects.");
+                    ui.weak("After port opens runs after the boot delay on every connection, including automatic reconnects. Include any line endings your device expects.");
                 });
             });
             ui.add_space(4.);

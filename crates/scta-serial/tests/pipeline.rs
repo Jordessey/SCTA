@@ -1,5 +1,4 @@
 use scta_core::{Monitor, config::Device, store};
-#[cfg(unix)]
 use scta_core::{Property, Snapshot, State, Value};
 use scta_serial::{Recorder, Worker};
 use tokio::{
@@ -222,6 +221,47 @@ async fn lifecycle_blocks_are_ordered_and_sent_only_once() {
 }
 
 #[tokio::test]
+async fn invalid_opening_output_never_starts_periodic_traffic() {
+    let (tx, frames) = store();
+    let mut frame = Snapshot::status(State::Streaming);
+    frame.received = Some(std::time::Instant::now());
+    frame.fields.insert(
+        "large".into(),
+        Property {
+            kind: "string",
+            value: Value::Text("x".repeat(65537)),
+        },
+    );
+    tx.send_replace(frame.into());
+    let recorder = Recorder::default();
+    let device = Device {
+        after_open: "{large}".into(),
+        template: "DATA".into(),
+        ..Default::default()
+    };
+    let worker = Worker::connect(device, frames, Monitor::default(), recorder.clone()).unwrap();
+    let mut stats = worker.stats.clone();
+    time::timeout(
+        Duration::from_secs(2),
+        stats.wait_for(|s| s.retry_in.is_some()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        stats
+            .borrow()
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("After port opens")
+    );
+    assert_eq!(stats.borrow().opening_messages, 0);
+    assert!(recorder.messages().is_empty());
+    worker.close().await;
+}
+
+#[tokio::test]
 async fn retries_can_be_cancelled_or_disabled() {
     for auto_reconnect in [true, false] {
         let (_tx, frames) = store();
@@ -312,6 +352,81 @@ async fn unplug_while_idle_then_reopen_the_same_path() {
         second.read_exact(&mut reset).await.unwrap();
         assert_eq!(&reset, b"RESET\n");
         assert_eq!(stats.borrow().messages, 4);
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn each_replug_writes_the_delayed_opening_before_periodic_data() {
+    use std::{fs, os::unix::fs::symlink};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_serial::{SerialPort, SerialStream};
+
+    let dir = tempfile::tempdir().unwrap();
+    let port = dir.path().join("device");
+    let (_tx, frames) = store();
+    let (first, slave) = SerialStream::pair().unwrap();
+    symlink(slave.name().unwrap(), &port).unwrap();
+    drop(slave);
+    let device = Device {
+        port: port.to_str().unwrap().into(),
+        after_open: r"command=start\n".into(),
+        ready_line: "READY".into(),
+        accept_game_actions: true,
+        template: r"DATA\n".into(),
+        open_delay_ms: 80,
+        ..Default::default()
+    };
+    let monitor = Monitor::default();
+    let mut worker = Worker::connect(device, frames, monitor.clone(), Recorder::default()).unwrap();
+    time::timeout(Duration::from_secs(15), async {
+        let mut master = first;
+        for connection in 1..=3 {
+            worker.stats.wait_for(|s| s.connected).await.unwrap();
+            if connection > 1 {
+                master.write_all(b"NOT READY\n").await.unwrap();
+                assert!(
+                    time::timeout(Duration::from_millis(150), master.read_u8())
+                        .await
+                        .is_err()
+                );
+            }
+            master.write_all(b"REA").await.unwrap();
+            master.write_all(b"DY\r\nREADY\n").await.unwrap();
+            let mut opening = [0; 14];
+            master.read_exact(&mut opening).await.unwrap();
+            assert_eq!(&opening, b"command=start\n");
+            master.write_all(b"READY\nACTION emote\n").await.unwrap();
+            let mut data = [0; 10];
+            master.read_exact(&mut data).await.unwrap();
+            assert_eq!(&data, b"DATA\nDATA\n");
+            while monitor
+                .recent()
+                .iter()
+                .filter(|line| line.as_str() == "Action emote: live game actions are unavailable")
+                .count()
+                < connection as usize
+            {
+                time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(worker.stats.borrow().opening_messages, connection);
+            if connection < 3 {
+                fs::remove_file(&port).unwrap();
+                drop(master);
+                worker
+                    .stats
+                    .wait_for(|s| s.retry_in.is_some())
+                    .await
+                    .unwrap();
+                let (next, slave) = SerialStream::pair().unwrap();
+                symlink(slave.name().unwrap(), &port).unwrap();
+                drop(slave);
+                master = next;
+            }
+        }
+        worker.close().await;
     })
     .await
     .unwrap();

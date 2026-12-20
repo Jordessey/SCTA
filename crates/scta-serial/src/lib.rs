@@ -77,6 +77,7 @@ pub struct Stats {
     pub retry_in: Option<Duration>,
     pub received_bytes: u64,
     pub messages: u64,
+    pub opening_messages: u64,
     pub bytes: u64,
     pub error: Option<String>,
 }
@@ -280,10 +281,14 @@ impl Session {
         let boot = time::sleep(Duration::from_millis(self.device.open_delay_ms.into()));
         let idle = time::sleep(Duration::ZERO);
         tokio::pin!(boot, idle);
-        let mut started = self.device.open_delay_ms == 0;
-        if started {
-            self.send_block(output, &self.after_open, "after open")
-                .await?;
+        let mut delay_elapsed = self.device.open_delay_ms == 0;
+        let mut ready = self.device.ready_line.is_empty() || matches!(output, Output::Mock(_));
+        let mut started = false;
+        if !ready {
+            self.monitor.push(format!(
+                "Waiting for {} to send {:?}",
+                self.device.name, self.device.ready_line
+            ));
         }
         let mut ticks = time::interval(Duration::from_secs_f64(
             1.0 / f64::from(self.device.frequency_hz),
@@ -293,15 +298,16 @@ impl Session {
         let mut buffer = [0; 512];
         let mut actions = JoinSet::new();
         loop {
+            if !started && delay_elapsed && ready {
+                self.send_opening(output).await?;
+                started = true;
+                ticks.reset_immediately();
+            }
             // A slow port can have a TX tick ready after every write. Fair selection
             // gives incoming diagnostics a turn even at that throughput limit.
             tokio::select! {
                 _ = &mut *stop => return Ok(()),
-                _ = &mut boot, if !started => {
-                    self.send_block(output, &self.after_open, "after open").await?;
-                    started = true;
-                    ticks.reset_immediately();
-                }
+                _ = &mut boot, if !delay_elapsed => delay_elapsed = true,
                 _ = &mut idle, if lines.pending() => lines.flush_partial(),
                 _ = actions.join_next(), if !actions.is_empty() => {}
                 _ = ticks.tick(), if started => {
@@ -325,6 +331,9 @@ impl Session {
                     anyhow::ensure!(count != 0, "Serial port closed");
                     self.stats.send_modify(|s| s.received_bytes += count as u64);
                     lines.feed(&buffer[..count], |line| {
+                        if !ready && line == self.device.ready_line {
+                            ready = true;
+                        }
                         if started && self.device.accept_game_actions {
                             commands::dispatch(line, self.actions.as_ref(), &self.monitor, &mut actions);
                         }
@@ -336,27 +345,28 @@ impl Session {
     }
 
     async fn goodbye(&self, output: &mut Output) -> Result<()> {
-        self.send_block(output, &self.before_close, "before close")
-            .await?;
+        let frame = self.frames.borrow().clone();
+        match self.before_close.render(&frame) {
+            Ok(text) => self.write(output, &text, "before close").await?,
+            Err(error) => self.monitor.push(format!("Skipped before close: {error}")),
+        }
         time::timeout(IO_TIMEOUT, output.drain())
             .await
             .context("Serial drain timed out")?
     }
 
-    async fn send_block(
-        &self,
-        output: &mut Output,
-        template: &Template,
-        label: &str,
-    ) -> Result<()> {
-        let frame = self.frames.borrow().clone();
-        match template.render(&frame) {
-            Ok(text) => self.write(output, &text, label).await,
-            Err(error) => {
-                self.monitor.push(format!("Skipped {label}: {error}"));
-                Ok(())
-            }
+    async fn send_opening(&self, output: &mut Output) -> Result<()> {
+        let text = self
+            .after_open
+            .render(&self.frames.borrow())
+            .context("Rendering After port opens")?;
+        if !text.is_empty() {
+            self.write(output, &text, "after open")
+                .await
+                .context("Writing After port opens")?;
+            self.stats.send_modify(|stats| stats.opening_messages += 1);
         }
+        Ok(())
     }
 
     async fn write(&self, output: &mut Output, text: &str, label: &str) -> Result<()> {

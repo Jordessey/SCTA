@@ -29,6 +29,8 @@ pub struct Device {
     #[serde(default)]
     pub after_open: String,
     #[serde(default)]
+    pub ready_line: String,
+    #[serde(default)]
     pub before_close: String,
     #[serde(default)]
     pub accept_game_actions: bool,
@@ -48,6 +50,7 @@ impl Default for Device {
             auto_reconnect: reconnect_enabled(),
             open_delay_ms: 0,
             after_open: String::new(),
+            ready_line: String::new(),
             before_close: String::new(),
             accept_game_actions: false,
             connect_on_startup: false,
@@ -69,6 +72,10 @@ impl Device {
             "Frequency must be 1–60 Hz"
         );
         ensure!(self.template.len() <= 4096, "Template exceeds 4096 bytes");
+        ensure!(
+            self.ready_line.len() <= 256 && !self.ready_line.contains(['\r', '\n']),
+            "Ready line must be one line of at most 256 bytes"
+        );
         ensure!(self.open_delay_ms <= 30000, "Open delay exceeds 30 seconds");
         ensure!(
             self.after_open.len() <= 4096 && self.before_close.len() <= 4096,
@@ -152,6 +159,7 @@ mod tests {
         assert!(!device.accept_game_actions);
         assert!(!device.connect_on_startup);
         assert_eq!(device.open_delay_ms, 0);
+        assert!(device.ready_line.is_empty());
         assert_eq!(device.port, "COM7");
     }
     #[test]
@@ -170,6 +178,7 @@ mod tests {
         config.devices[0].frequency_hz = 59;
         config.devices[0].auto_reconnect = false;
         config.devices[0].open_delay_ms = 1500;
+        config.devices[0].ready_line = "READY".into();
         config.devices[0].after_open = "HELLO".into();
         config.devices[0].accept_game_actions = true;
         config.devices[0].connect_on_startup = true;

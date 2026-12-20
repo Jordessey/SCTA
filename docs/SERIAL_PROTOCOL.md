@@ -4,6 +4,8 @@ Each connection runs an independent Tokio task. At the configured 1–60 Hz it r
 
 After each open, SCTA waits the optional boot delay (0–30 seconds), sends the opening block once, then starts periodic messages. On a deliberate disconnect or normal application exit, SCTA finishes the in-flight write, attempts the closing block once, waits briefly for the serial output queue to drain and releases the port. An unexpected USB loss skips the closing block. A later reconnect starts a new session with its own opening block and the latest telemetry.
 
+When **Wait for device line** is set on a native port, both the boot delay and an exact, case-sensitive match of a complete incoming line are required. Enter the text without its CR or LF terminator. Either condition may occur first. A reconnect clears the match and a repeated ready line on an already initialized connection does not resend the opening block. The mock recorder uses the delay alone.
+
 Both blocks use the periodic template syntax below, including explicit line endings and optional fallbacks. Empty blocks send zero bytes. Properties that are unavailable when a block is sent render as `null` by default. The host can report a write but has no acknowledgement that the firmware executed a command. Older settings start with empty blocks, zero boot delay and automatic reconnection enabled.
 
 Each device uses 8N1, no flow control and UTF-8. ASCII templates and ASCII values therefore produce ASCII bytes. There is no implicit header, separator or line ending. Empty output is skipped.

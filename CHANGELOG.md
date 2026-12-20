@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
+
+- Add an optional device ready line so the opening command waits for firmware startup after each serial connection or reconnect. Show the number of opening messages written for each device.
 
 - Serialize Windows credential store access to prevent concurrent calls from losing saved passphrase updates or removals.
 
