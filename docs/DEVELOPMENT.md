@@ -30,3 +30,11 @@ For the Windows hardware acceptance run, start the matching game build, enable t
 For the startup check, save **Live game** with **Remember passphrase** enabled and leave one serial device connected and another disconnected. Relaunch before the game is running. Check that only the first device connects, that game connection attempts are five seconds apart after failures and that the game connects once it is available. On Windows, minimize SCTA, verify serial traffic continues and restore it from the tray. Use **Exit SCTA** to check that the closing block is still delivered. On Linux, saved passphrases require a running Secret Service such as GNOME Keyring or KWallet.
 
 Send-on-change messages and scripting remain outside this version. Device frequency and template settings take effect when connecting the worker.
+
+## Project website
+
+Serve the static site locally with `python3 -m http.server 3000 --directory site`. The `site/` directory can also be served by any static web host.
+
+For GitHub Pages, select **Settings → Pages → Build and deployment → Source → GitHub Actions**. The **Publish website** workflow deploys after website changes land on `main` and can be run manually.
+
+The download section checks public GitHub Releases for `SCTA-windows-x64.zip` (portable) and `SCTA-Setup-windows-x64.exe` (installer). Attach packages as release assets with these filenames. The site prefers the latest stable release with a matching asset and uses a pre-release if there is no matching stable release. List each build’s signing status in its release notes and link to the website’s **Code signing policy** once the site is live.
