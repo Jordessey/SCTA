@@ -135,7 +135,7 @@ impl GameTelemetryService for Fixture {
 }
 
 async fn wait_for(rx: &mut Receiver, predicate: impl Fn(&Snapshot) -> bool) {
-    time::timeout(Duration::from_secs(6), async {
+    time::timeout(Duration::from_secs(8), async {
         loop {
             if predicate(&rx.borrow_and_update()) {
                 break;
@@ -163,12 +163,14 @@ async fn authenticated_stream_disconnect_reconnect_and_bad_passphrase() {
         matches!(s.state, State::Disconnected(_)) && s.fields.is_empty()
     })
     .await;
+    let disconnected_at = time::Instant::now();
     wait_for(&mut rx, |s| {
         s.fields
             .get("header.sequence")
             .is_some_and(|p| p.value == Value::Unsigned(2))
     })
     .await;
+    assert!(disconnected_at.elapsed() >= Duration::from_secs(4));
     drop(rx);
     time::timeout(Duration::from_secs(1), client)
         .await
@@ -202,7 +204,7 @@ async fn discovers_and_triggers_actions_only_for_the_current_live_session() {
     let (tx, mut rx) = store();
     let (client, actions) = start_live(address, "fixture".into(), tx, Monitor::default());
     let wait_for_catalog = || async {
-        time::timeout(Duration::from_secs(3), async {
+        time::timeout(Duration::from_secs(8), async {
             loop {
                 if let Ok(catalog) = actions.catalog() {
                     break catalog;

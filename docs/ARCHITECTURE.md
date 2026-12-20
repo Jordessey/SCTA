@@ -10,4 +10,6 @@ Game passphrases stay in memory by default. With **Remember passphrase** enabled
 
 Each serial worker owns its reconnect loop. A successful open starts a new session on the configured port. Opening, periodic and closing writes share one writer, and the stop signal interrupts reconnect waits. The same task reads and frames incoming diagnostic text and detects a lost port even when a template produces no periodic bytes.
 
+The desktop persists explicit serial connection choices independently of unsaved telemetry edits. Shutdown closes serial sessions while retaining the choices to restore at startup. On Windows the tray handler hides and restores the existing window, and Exit uses the same application shutdown path as the window close button.
+
 The live source owns the game action catalog and its authenticated client. Serial devices with action commands enabled dispatch complete lines through that client and continue exchanging serial data while the action RPC runs. Each port has one in-flight action and no action backlog. Closing the serial session cancels its pending request.

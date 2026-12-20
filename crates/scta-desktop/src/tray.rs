@@ -1,0 +1,210 @@
+//! Keep the Windows message loop and telemetry running while the window is hidden.
+use anyhow::{Context, Result, bail, ensure};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{mem::size_of, ptr::null};
+use windows_sys::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Shell::{
+                DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+                NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass,
+                Shell_NotifyIconW,
+            },
+            WindowsAndMessaging::{
+                AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, IsIconic, IsWindowVisible,
+                LoadIconW, MF_STRING, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED,
+                SW_HIDE, SW_RESTORE, SetForegroundWindow, ShowWindow, TPM_RETURNCMD,
+                TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_NCDESTROY,
+                WM_NULL, WM_RBUTTONUP, WM_SIZE,
+            },
+        },
+    },
+    w,
+};
+
+const MINIMIZE_TO_TRAY: u32 = WM_APP + 0x53;
+const TRAY_ICON_EVENT: u32 = WM_APP + 0x54;
+const TRAY_ICON_ID: u32 = 1;
+const SUBCLASS_ID: usize = 1;
+const SHOW_COMMAND: usize = 1;
+const EXIT_COMMAND: usize = 2;
+
+pub fn install(cc: &eframe::CreationContext<'_>) -> Result<()> {
+    let handle = cc.window_handle().context("Window handle unavailable")?;
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        bail!("Expected a Windows window");
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+    // Eframe creates this window and calls us on its owning thread.
+    let installed = unsafe {
+        let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+        SetWindowSubclass(
+            hwnd,
+            Some(window_proc),
+            SUBCLASS_ID,
+            taskbar_created as usize,
+        )
+    };
+    ensure!(installed != 0, "Could not install the SCTA tray handler");
+    Ok(())
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass_id: usize,
+    taskbar_created: usize,
+) -> LRESULT {
+    // Windows invokes the subclass on the owning GUI thread with a live HWND.
+    unsafe {
+        match message {
+            WM_SIZE if wparam == SIZE_MINIMIZED as usize => {
+                // Wait until the default window procedure has processed the minimize.
+                PostMessageW(hwnd, MINIMIZE_TO_TRAY, 0, 0);
+            }
+            MINIMIZE_TO_TRAY => {
+                if IsIconic(hwnd) != 0 && IsWindowVisible(hwnd) != 0 && notify(hwnd, NIM_ADD) {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+                return 0;
+            }
+            TRAY_ICON_EVENT if wparam == TRAY_ICON_ID as usize => {
+                match lparam as u32 {
+                    WM_LBUTTONUP => restore(hwnd),
+                    WM_RBUTTONUP => show_menu(hwnd),
+                    _ => {}
+                }
+                return 0;
+            }
+            WM_NCDESTROY => {
+                notify(hwnd, NIM_DELETE);
+                RemoveWindowSubclass(hwnd, Some(window_proc), subclass_id);
+            }
+            message if message as usize == taskbar_created && taskbar_created != 0 => {
+                if IsIconic(hwnd) != 0 && IsWindowVisible(hwnd) == 0 && !notify(hwnd, NIM_ADD) {
+                    restore(hwnd);
+                }
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, message, wparam, lparam)
+    }
+}
+
+unsafe fn notify(hwnd: HWND, operation: NOTIFY_ICON_MESSAGE) -> bool {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ICON_ID,
+        ..Default::default()
+    };
+    // The icon is a shared resource embedded in scta-desktop.exe.
+    unsafe {
+        if operation == NIM_ADD {
+            data.hIcon = LoadIconW(GetModuleHandleW(null()), 1_usize as *const u16);
+            if data.hIcon.is_null() {
+                return false;
+            }
+            data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            data.uCallbackMessage = TRAY_ICON_EVENT;
+            let mut tooltip = [0; 128];
+            for (slot, unit) in tooltip.iter_mut().zip("SCTA".encode_utf16()) {
+                *slot = unit;
+            }
+            data.szTip = tooltip;
+        }
+        Shell_NotifyIconW(operation, &data) != 0
+    }
+}
+
+unsafe fn restore(hwnd: HWND) {
+    unsafe {
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+        notify(hwnd, NIM_DELETE);
+    }
+}
+
+unsafe fn show_menu(hwnd: HWND) {
+    unsafe {
+        let mut cursor = POINT::default();
+        if GetCursorPos(&mut cursor) == 0 {
+            return;
+        }
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        AppendMenuW(menu, MF_STRING, SHOW_COMMAND, w!("Open SCTA"));
+        AppendMenuW(menu, MF_STRING, EXIT_COMMAND, w!("Exit SCTA"));
+        SetForegroundWindow(hwnd);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            cursor.x,
+            cursor.y,
+            0,
+            hwnd,
+            null(),
+        );
+        DestroyMenu(menu);
+        // Let the Shell dismiss the menu before handling the selected command.
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        match command as usize {
+            SHOW_COMMAND => restore(hwnd),
+            EXIT_COMMAND => {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WS_POPUP,
+    };
+
+    #[test]
+    fn windows_minimize_defers_the_tray_transition() {
+        // This test owns a hidden window on the test thread and destroys it
+        // before checking the queued message. It leaves the real tray alone.
+        unsafe {
+            let hwnd = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!("SCTA tray test"),
+                WS_POPUP,
+                0,
+                0,
+                100,
+                100,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!hwnd.is_null());
+            let installed = SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, 0);
+            SendMessageW(hwnd, WM_SIZE, SIZE_MINIMIZED as usize, 0);
+            let mut msg = MSG::default();
+            let queued = PeekMessageW(
+                &mut msg,
+                hwnd,
+                MINIMIZE_TO_TRAY,
+                MINIMIZE_TO_TRAY,
+                PM_REMOVE,
+            );
+            DestroyWindow(hwnd);
+            assert_ne!(installed, 0);
+            assert_ne!(queued, 0);
+        }
+    }
+}

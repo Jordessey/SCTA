@@ -12,6 +12,7 @@ pub enum DeviceAction {
     None,
     Scan,
     Connect,
+    Disconnect,
 }
 
 pub struct DevicePanel {
@@ -83,16 +84,20 @@ impl DevicePanel {
             ui.horizontal_wrapped(|ui| {
                 theme::section(ui, "Connection");
                 if busy {
-                    if ui.button("Disconnect serial").clicked()
-                        && let Some(worker) = self.worker.as_mut()
-                    {
-                        worker.request_stop();
+                    if ui.button("Disconnect serial").clicked() {
+                        action = DeviceAction::Disconnect;
                     }
                 } else if ui
                     .add_enabled(self.compiled.is_ok(), theme::primary("Connect serial"))
                     .clicked()
                 {
                     action = DeviceAction::Connect;
+                }
+                if !busy
+                    && self.config.connect_on_startup
+                    && ui.button("Keep disconnected at startup").clicked()
+                {
+                    action = DeviceAction::Disconnect;
                 }
                 if ui
                     .add_enabled(!scanning && !busy, egui::Button::new("Refresh ports"))
@@ -101,6 +106,9 @@ impl DevicePanel {
                     action = DeviceAction::Scan;
                 }
             });
+            if self.config.connect_on_startup && busy {
+                ui.weak("Connects at startup");
+            }
             ui.add_enabled_ui(!busy, |ui| {
                 let device = &mut self.config;
                 let port_width = (ui.available_width() - 240.).clamp(75., 200.);

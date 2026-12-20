@@ -129,6 +129,7 @@ async fn live(
     log: Monitor,
     actions: ActionPublisher,
 ) {
+    const RETRY_DELAY: Duration = Duration::from_secs(5);
     let update = |state: State| {
         tx.send_replace(Arc::new(Snapshot::status(state)));
     };
@@ -141,14 +142,12 @@ async fn live(
         }
     };
     drop(secret);
-    let mut delay = Duration::from_secs(1);
     loop {
         update(State::Connecting);
         log.push(format!("Connecting to {address}"));
-        let mut received = false;
         let result = tokio::select! {
             _ = tx.closed() => return,
-            result = receive(address, token.clone(), &tx, &log, &mut received, &actions) => result,
+            result = receive(address, token.clone(), &tx, &log, &actions) => result,
         };
         actions.offline();
         let error = result
@@ -165,11 +164,10 @@ async fn live(
         }) {
             return;
         }
-        if received {
-            delay = Duration::from_secs(1);
+        tokio::select! {
+            _ = tx.closed() => return,
+            _ = time::sleep(RETRY_DELAY) => {}
         }
-        tokio::select! {_=tx.closed()=>return,_=time::sleep(delay)=>{}}
-        delay = (delay * 2).min(Duration::from_secs(30));
     }
 }
 
@@ -178,7 +176,6 @@ async fn receive(
     token: MetadataValue<Ascii>,
     tx: &Publisher,
     log: &Monitor,
-    received: &mut bool,
     actions: &ActionPublisher,
 ) -> Result<()> {
     let endpoint =
@@ -189,7 +186,7 @@ async fn receive(
         .await
         .context("Telemetry handshake timed out")??
         .into_inner();
-    let frames = receive_frames(stream, tx, log, received);
+    let frames = receive_frames(stream, tx, log);
     tokio::pin!(frames);
     tokio::select! {
         result = &mut frames => result,
@@ -201,7 +198,6 @@ async fn receive_frames(
     mut stream: Streaming<TelemetryStreamResponse>,
     tx: &Publisher,
     log: &Monitor,
-    received: &mut bool,
 ) -> Result<()> {
     let desc = fields::descriptor()?;
     let mut sequence = None;
@@ -219,11 +215,10 @@ async fn receive_frames(
         if sequence == Some(next) {
             continue;
         }
-        sequence = Some(next);
-        if !*received {
+        if sequence.is_none() {
             log.push("Live telemetry connected");
-            *received = true;
         }
+        sequence = Some(next);
         if let Some(contract) = frame
             .actor
             .as_mut()

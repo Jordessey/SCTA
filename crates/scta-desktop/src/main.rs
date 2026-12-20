@@ -1,7 +1,10 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod credentials;
 mod device;
+mod settings;
 mod theme;
+#[cfg(windows)]
+mod tray;
 use device::{DeviceAction, DevicePanel};
 use eframe::egui::{self, RichText};
 use scta_core::{
@@ -10,8 +13,9 @@ use scta_core::{
     store,
 };
 use scta_telemetry::GameActions;
+use settings::{SaveRequest, SavedSettings};
 
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, time::Duration};
 use tokio::{runtime::Builder, sync::oneshot, task::JoinHandle};
 
 fn main() -> eframe::Result {
@@ -35,7 +39,12 @@ fn main() -> eframe::Result {
         },
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
+            let app = App::new();
+            #[cfg(windows)]
+            if let Err(error) = tray::install(cc) {
+                app.monitor.push(error.to_string());
+            }
+            Ok(Box::new(app))
         }),
     )
 }
@@ -68,7 +77,9 @@ struct App {
     remembered: bool,
     passphrase_changed: bool,
     credential_load: Option<oneshot::Receiver<Result<Option<String>, String>>>,
-    saving: Option<oneshot::Receiver<Result<(bool, String), String>>>,
+    saved_settings: Option<SavedSettings>,
+    pending_devices: BTreeMap<usize, Option<Device>>,
+    saving: Option<SaveRequest>,
     active_source: Source,
     frames: Receiver,
     source_task: Option<JoinHandle<()>>,
@@ -91,15 +102,23 @@ impl App {
     fn new() -> Self {
         let monitor = Monitor::default();
         let path = Config::path().map_err(|e| monitor.push(e.to_string())).ok();
+        Self::load(path, monitor)
+    }
+
+    fn load(path: Option<PathBuf>, monitor: Monitor) -> Self {
         let mut notice = String::new();
-        let config = match path.as_deref().map(Config::load).transpose() {
-            Ok(config) => config.unwrap_or_default(),
+        let (config, saved_settings) = match path.as_deref().map(Config::load).transpose() {
+            Ok(Some(config)) => {
+                let ids = (1..=config.devices.len()).collect();
+                (config.clone(), Some(SavedSettings::new(config, ids)))
+            }
+            Ok(None) => (Config::default(), None),
             Err(error) => {
                 notice = format!(
                     "Could not read settings: {error}. Save settings explicitly to replace the file."
                 );
                 monitor.push(&notice);
-                Config::default()
+                (Config::default(), None)
             }
         };
         let devices: Vec<_> = config
@@ -144,6 +163,8 @@ impl App {
             remembered: config.remember_passphrase,
             passphrase_changed: false,
             credential_load,
+            saved_settings,
+            pending_devices: BTreeMap::new(),
             saving: None,
             active_source,
             frames,
@@ -163,7 +184,28 @@ impl App {
             notice,
         };
         app.scan_ports();
+        if app.active_source == Source::Simulated || app.credential_load.is_none() {
+            app.restore_serial_devices();
+        }
         app
+    }
+
+    fn restore_serial_devices(&mut self) {
+        for index in 0..self.devices.len() {
+            if self.devices[index].config.connect_on_startup
+                && let Err(error) = connect_device(
+                    &mut self.devices,
+                    index,
+                    &self.frames,
+                    self.actions.as_ref(),
+                )
+            {
+                let panel = &self.devices[index];
+                let message = format!("Could not restore {}: {error}", panel.config.name);
+                panel.monitor.push(&message);
+                self.monitor.push(message);
+            }
+        }
     }
     fn scan_ports(&mut self) {
         let (tx, rx) = oneshot::channel();
@@ -378,6 +420,12 @@ impl App {
         }
     }
     fn serial_panel(&mut self, ui: &mut egui::Ui) {
+        if self.active_source == Source::Live && self.credential_load.is_some() {
+            theme::card(ui, |ui| {
+                ui.label("Loading the saved game connection before restoring serial devices.")
+            });
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             self.select_device(ui);
             if ui.button("Add device").clicked() {
@@ -396,7 +444,8 @@ impl App {
                 )
                 .clicked()
             {
-                self.devices.remove(self.selected);
+                let removed = self.devices.remove(self.selected);
+                self.remember_device(removed.id, None);
                 self.selected = self.selected.min(self.devices.len().saturating_sub(1));
             }
         });
@@ -421,9 +470,46 @@ impl App {
                     self.notice = message;
                 } else {
                     self.notice.clear();
+                    self.set_startup_connection(true);
                 }
             }
+            DeviceAction::Disconnect => {
+                self.disconnect_selected_device();
+            }
             DeviceAction::None => {}
+        }
+    }
+
+    fn disconnect_selected_device(&mut self) {
+        if let Some(worker) = self.devices[self.selected].worker.as_mut() {
+            worker.request_stop();
+        }
+        self.set_startup_connection(false);
+    }
+
+    fn set_startup_connection(&mut self, enabled: bool) {
+        let panel = &mut self.devices[self.selected];
+        panel.config.connect_on_startup = enabled;
+        let id = panel.id;
+        let mut config = if enabled {
+            panel.config.clone()
+        } else {
+            self.pending_devices
+                .get(&id)
+                .and_then(Option::as_ref)
+                .or_else(|| self.saved_settings.as_ref()?.device(id))
+                .unwrap_or(&panel.config)
+                .clone()
+        };
+        config.connect_on_startup = enabled;
+        self.remember_device(id, Some(config));
+    }
+
+    fn remember_device(&mut self, id: usize, device: Option<Device>) {
+        if self.saved_settings.is_some() {
+            self.pending_devices.insert(id, device);
+        } else if self.path.is_some() {
+            self.notice = "Save settings to remember serial connections.".into();
         }
     }
     fn diagnostics(&mut self, ui: &mut egui::Ui) {
@@ -493,26 +579,60 @@ impl App {
         } else {
             credentials::Change::Keep
         };
-        let (tx, rx) = oneshot::channel();
-        self.saving = Some(rx);
+        let ids = self.devices.iter().map(|panel| panel.id).collect();
+        self.pending_devices.clear();
+        self.saving = Some(SaveRequest::start(
+            path,
+            SavedSettings::new(config, ids),
+            change,
+            true,
+        ));
         self.notice.clear();
-        tokio::task::spawn_blocking(move || {
-            let result = credentials::save(&path, &config, change)
-                .map(|()| {
-                    (
-                        config.remember_passphrase,
-                        format!("Saved {}", path.display()),
-                    )
-                })
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(result);
-        });
+    }
+
+    fn save_device_changes(&mut self) {
+        if self.saving.is_some() || self.pending_devices.is_empty() {
+            return;
+        }
+        if let (Some(path), Some(saved)) = (&self.path, &mut self.saved_settings) {
+            saved.update_devices(std::mem::take(&mut self.pending_devices));
+            self.saving = Some(SaveRequest::start(
+                path.clone(),
+                saved.clone(),
+                credentials::Change::Keep,
+                false,
+            ));
+        }
+    }
+
+    fn finish_save(&mut self, result: Result<SavedSettings, String>, explicit: bool) {
+        match result {
+            Ok(saved) => {
+                self.remembered = saved.config.remember_passphrase;
+                self.saved_settings = Some(saved);
+                if explicit {
+                    self.passphrase_changed = false;
+                    if let Some(path) = &self.path {
+                        self.notice = format!("Saved {}", path.display());
+                    }
+                }
+            }
+            Err(error) => {
+                self.notice = format!("Could not save settings: {error}");
+                self.monitor.push(&self.notice);
+            }
+        }
     }
 
     fn poll_settings(&mut self) {
         if let Some(load) = &mut self.credential_load {
             match load.try_recv() {
-                Ok(Ok(Some(secret))) => self.secret = secret,
+                Ok(Ok(Some(secret))) => {
+                    self.secret = secret;
+                    if self.source == Source::Live {
+                        self.apply_source();
+                    }
+                }
                 Ok(Ok(None)) => self.notice = "No saved passphrase for this game address.".into(),
                 Ok(Err(error)) => self.notice = error,
                 Err(oneshot::error::TryRecvError::Closed) => {
@@ -521,22 +641,21 @@ impl App {
                 Err(oneshot::error::TryRecvError::Empty) => return,
             }
             self.credential_load = None;
+            if self.active_source == Source::Live {
+                self.restore_serial_devices();
+            }
         }
         if let Some(save) = &mut self.saving {
-            match save.try_recv() {
-                Ok(Ok((remembered, notice))) => {
-                    self.remembered = remembered;
-                    self.passphrase_changed = false;
-                    self.notice = notice;
-                }
-                Ok(Err(error)) => self.notice = error,
-                Err(oneshot::error::TryRecvError::Closed) => {
-                    self.notice = "Could not save settings.".into();
-                }
+            let result = match save.result.try_recv() {
+                Ok(result) => result,
+                Err(oneshot::error::TryRecvError::Closed) => Err("Settings write ended.".into()),
                 Err(oneshot::error::TryRecvError::Empty) => return,
-            }
+            };
+            let explicit = save.explicit;
             self.saving = None;
+            self.finish_save(result, explicit);
         }
+        self.save_device_changes();
     }
 
     fn sidebar(&mut self, ctx: &egui::Context) {
@@ -702,6 +821,15 @@ impl eframe::App for App {
         if let Some(t) = self.source_task.take() {
             t.abort();
         }
+        let runtime = tokio::runtime::Handle::current();
+        self.save_device_changes();
+        while let Some(save) = self.saving.take() {
+            let result = runtime
+                .block_on(save.result)
+                .unwrap_or_else(|_| Err("Settings write ended.".into()));
+            self.finish_save(result, save.explicit);
+            self.save_device_changes();
+        }
     }
 }
 
@@ -740,6 +868,81 @@ fn same_port(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn restores_only_requested_devices_and_remembers_explicit_disconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let config = Config {
+            devices: vec![
+                Device {
+                    connect_on_startup: true,
+                    ..Device::default()
+                },
+                Device::default(),
+            ],
+            ..Config::default()
+        };
+        config.save(&path).unwrap();
+        let mut app = App::load(Some(path.clone()), Monitor::default());
+        let worker = app.devices[0].worker.as_ref().unwrap();
+        let mut stats = worker.stats.clone();
+        tokio::time::timeout(Duration::from_secs(3), stats.wait_for(|s| s.messages > 0))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(app.devices[1].worker.is_none());
+        app.devices[0].worker.take().unwrap().close().await;
+        assert!(Config::load(&path).unwrap().devices[0].connect_on_startup);
+
+        let mut app = App::load(Some(path.clone()), Monitor::default());
+        app.disconnect_selected_device();
+        app.save_device_changes();
+        let saved = app.saving.take().unwrap().result.await.unwrap().unwrap();
+        app.finish_save(Ok(saved), false);
+        app.devices[0].worker.take().unwrap().close().await;
+        let app = App::load(Some(path), Monitor::default());
+        assert!(app.devices.iter().all(|panel| panel.worker.is_none()));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn saved_passphrase_starts_live_telemetry_and_restores_serial() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let game = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = Config {
+            source: Source::Live,
+            address: game.local_addr().unwrap(),
+            remember_passphrase: true,
+            devices: vec![Device {
+                connect_on_startup: true,
+                ..Device::default()
+            }],
+            ..Config::default()
+        };
+        credentials::save(
+            &path,
+            &config,
+            credentials::Change::Store("test-passphrase".into()),
+        )
+        .unwrap();
+        let mut app = App::load(Some(path.clone()), Monitor::default());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while app.credential_load.is_some() {
+                app.poll_settings();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            game.accept().await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(app.actions.is_some());
+        app.devices[0].worker.take().unwrap().close().await;
+        app.source_task.take().unwrap().abort();
+        config.remember_passphrase = false;
+        credentials::save(&path, &config, credentials::Change::Forget).unwrap();
+    }
 
     #[tokio::test]
     async fn retrying_device_reserves_only_its_own_port() {
