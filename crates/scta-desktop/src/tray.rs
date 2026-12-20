@@ -20,7 +20,7 @@ use windows_sys::{
                 LoadIconW, MF_STRING, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED,
                 SW_HIDE, SW_RESTORE, SetForegroundWindow, ShowWindow, TPM_RETURNCMD,
                 TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_NCDESTROY,
-                WM_NULL, WM_RBUTTONUP, WM_SIZE,
+                WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SIZE,
             },
         },
     },
@@ -168,11 +168,19 @@ unsafe fn show_menu(hwnd: HWND) {
         PostMessageW(hwnd, WM_NULL, 0, 0);
         match command as usize {
             SHOW_COMMAND => restore(hwnd),
-            EXIT_COMMAND => {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
-            }
+            EXIT_COMMAND => post_tray_exit(hwnd),
             _ => {}
         }
+    }
+}
+
+fn post_tray_exit(hwnd: HWND) {
+    // Eframe consumes the close request on its next frame. Windows doesn't
+    // generate a redraw for a hidden window, so explicitly queue the paint
+    // message that winit translates into RedrawRequested.
+    unsafe {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        PostMessageW(hwnd, WM_PAINT, 0, 0);
     }
 }
 
@@ -184,12 +192,10 @@ mod tests {
         CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WS_POPUP,
     };
 
-    #[test]
-    fn windows_minimize_defers_the_tray_transition() {
-        // This test owns a hidden window on the test thread and destroys it
-        // before checking the queued message. It leaves the real tray alone.
-        unsafe {
-            let hwnd = CreateWindowExW(
+    fn hidden_window() -> HWND {
+        // Each test owns its window and leaves the real tray alone.
+        let hwnd = unsafe {
+            CreateWindowExW(
                 0,
                 w!("STATIC"),
                 w!("SCTA tray test"),
@@ -202,8 +208,16 @@ mod tests {
                 null_mut(),
                 null_mut(),
                 null(),
-            );
-            assert!(!hwnd.is_null());
+            )
+        };
+        assert!(!hwnd.is_null());
+        hwnd
+    }
+
+    #[test]
+    fn windows_minimize_defers_the_tray_transition() {
+        let hwnd = hidden_window();
+        unsafe {
             let installed = SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, 0);
             SendMessageW(hwnd, WM_SIZE, SIZE_MINIMIZED as usize, 0);
             let mut msg = MSG::default();
@@ -218,5 +232,24 @@ mod tests {
             assert_ne!(installed, 0);
             assert_ne!(queued, 0);
         }
+    }
+
+    #[test]
+    fn tray_exit_queues_close_then_redraw_without_restoring_the_window() {
+        let hwnd = hidden_window();
+        post_tray_exit(hwnd);
+
+        let mut messages = Vec::new();
+        let visible = unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, hwnd, WM_PAINT, WM_CLOSE, PM_REMOVE) != 0 {
+                messages.push(msg.message);
+            }
+            let visible = IsWindowVisible(hwnd);
+            DestroyWindow(hwnd);
+            visible
+        };
+        assert_eq!(visible, 0);
+        assert_eq!(messages, [WM_CLOSE, WM_PAINT]);
     }
 }

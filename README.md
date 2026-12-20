@@ -1,6 +1,6 @@
 # Star Citizen Telemetry Agent
 
-SCTA v0.3.0 is a standalone Rust desktop application that sends Star Citizen telemetry to cockpit instruments and displays diagnostic replies from each serial device. One game connection feeds all connected instruments. On first launch SCTA starts in simulator mode with serial output disconnected.
+SCTA is a standalone Rust desktop application that sends Star Citizen telemetry to cockpit instruments and displays diagnostic replies from each serial device. One game connection feeds all connected instruments. On first launch SCTA starts in simulator mode with serial output disconnected.
 
 ## Install or uninstall on Windows
 

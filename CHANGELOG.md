@@ -1,18 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
+
+- Fix **Exit SCTA** in the Windows tray so the app shuts down while its window is hidden.
+
+## 0.3.0
 
 - Check for stable Windows releases in SCTA and download a verified installer for installed copies.
 - Add a per-user Windows installer, with shortcuts and optional removal of saved settings and the telemetry passphrase on uninstall.
 - Restore the last serial connection choices and start live telemetry automatically when the passphrase is saved.
 - Retry unavailable live telemetry every five seconds and keep SCTA running in the Windows notification area when minimized.
-
 - Discover the live game's supported actions and let enabled serial devices trigger taps and holds.
 - Use a charcoal and orange desktop theme with sidebar navigation and a full-width Actions list.
 - Optionally remember the game passphrase in the operating system credential store.
-
-## 0.3.0
-
 - Add, configure, connect and remove serial devices independently. Each instrument uses the same telemetry source and keeps its own settings across launches.
 - Show incoming diagnostic lines and RX byte counts per device. A received-only history keeps replies visible during continuous telemetry output.
 - Keep active and retrying sessions from competing for the same physical port.
