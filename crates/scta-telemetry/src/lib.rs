@@ -1,13 +1,15 @@
 //! Interchangeable source tasks feeding the shared watch store.
+mod actions;
 mod fields;
 #[allow(dead_code)]
 mod api {
     tonic::include_proto!("sc.game.telemetry.v1");
 }
 
+use actions::{ActionPublisher, authorized};
 use anyhow::{Context, Result, ensure};
 use api::{
-    ContractDetails, TelemetryStreamRequest,
+    ContractDetails, TelemetryStreamRequest, TelemetryStreamResponse,
     game_telemetry_service_client::GameTelemetryServiceClient,
 };
 use scta_core::{Monitor, Property, Publisher, Snapshot, State, Value};
@@ -17,12 +19,17 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::time::{self, MissedTickBehavior};
+use tokio::{
+    task::JoinHandle,
+    time::{self, MissedTickBehavior},
+};
 use tonic::{
-    Code, Request,
+    Code, Streaming,
     metadata::{Ascii, MetadataValue},
     transport::Endpoint,
 };
+
+pub use actions::{GameActions, MAX_HOLD_MS, TriggerableAction};
 
 #[derive(Default)]
 struct Rate {
@@ -98,8 +105,25 @@ fn bearer(secret: &str) -> Result<MetadataValue<Ascii>> {
     Ok(value)
 }
 
-/// Runs until cancellation, consumer shutdown, or an error requiring user input.
-pub async fn live(address: SocketAddr, secret: String, tx: Publisher, log: Monitor) {
+/// Starts the live source and returns its task and current game action catalog.
+pub fn start_live(
+    address: SocketAddr,
+    secret: String,
+    tx: Publisher,
+    log: Monitor,
+) -> (JoinHandle<()>, GameActions) {
+    let (publisher, actions) = ActionPublisher::store();
+    let task = tokio::spawn(live(address, secret, tx, log, publisher));
+    (task, actions)
+}
+
+async fn live(
+    address: SocketAddr,
+    secret: String,
+    tx: Publisher,
+    log: Monitor,
+    actions: ActionPublisher,
+) {
     let update = |state: State| {
         tx.send_replace(Arc::new(Snapshot::status(state)));
     };
@@ -119,8 +143,9 @@ pub async fn live(address: SocketAddr, secret: String, tx: Publisher, log: Monit
         let mut received = false;
         let result = tokio::select! {
             _ = tx.closed() => return,
-            result = receive(address, token.clone(), &tx, &log, &mut received) => result,
+            result = receive(address, token.clone(), &tx, &log, &mut received, &actions) => result,
         };
+        actions.offline();
         let error = result
             .err()
             .unwrap_or_else(|| anyhow::anyhow!("Telemetry stream ended"));
@@ -149,17 +174,31 @@ async fn receive(
     tx: &Publisher,
     log: &Monitor,
     received: &mut bool,
+    actions: &ActionPublisher,
 ) -> Result<()> {
-    let desc = fields::descriptor()?;
     let endpoint =
         Endpoint::from_shared(format!("http://{address}"))?.connect_timeout(Duration::from_secs(4));
     let mut client = GameTelemetryServiceClient::new(endpoint.connect().await?);
-    let mut request = Request::new(TelemetryStreamRequest {});
-    request.metadata_mut().insert("authorization", token);
-    let mut stream = time::timeout(Duration::from_secs(5), client.telemetry_stream(request))
+    let request = authorized(TelemetryStreamRequest {}, &token);
+    let stream = time::timeout(Duration::from_secs(5), client.telemetry_stream(request))
         .await
         .context("Telemetry handshake timed out")??
         .into_inner();
+    let frames = receive_frames(stream, tx, log, received);
+    tokio::pin!(frames);
+    tokio::select! {
+        result = &mut frames => result,
+        () = actions.discover(client, token, log) => frames.await,
+    }
+}
+
+async fn receive_frames(
+    mut stream: Streaming<TelemetryStreamResponse>,
+    tx: &Publisher,
+    log: &Monitor,
+    received: &mut bool,
+) -> Result<()> {
+    let desc = fields::descriptor()?;
     let mut sequence = None;
     let mut rate = Rate::default();
     let mut cached: Option<(u32, Option<ContractDetails>)> = None;

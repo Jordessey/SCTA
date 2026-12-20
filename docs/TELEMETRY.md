@@ -8,4 +8,6 @@ A descriptor set generated at build time drives field discovery. SCTA flattens p
 
 Only a new frame sequence advances freshness and the measured input frequency. After two seconds without a new frame, previews and serial templates treat referenced values as stale. After ten seconds without a message the client reopens the stream. Disconnection clears the snapshot. Discrete events are copied to the bounded monitor on arrival, independently of serial frequency.
 
+On each live connection, SCTA calls `ListTriggerableActions` and caches the action IDs, categories and hold flags in memory. The list is fetched alongside the telemetry stream. A failed list request leaves telemetry running and reports the error in **Actions**. The cache is cleared on disconnect and fetched again on reconnect. SCTA uses the current session's bearer metadata for both the catalog and `TriggerGameAction` calls.
+
 Sources: [RSI telemetry guide](https://developers.robertsspaceindustries.com/sc/sdk/5.0.0/telemetry/), [downloads](https://developers.robertsspaceindustries.com/sc/sdk/5.0.0/download/), [API reference](https://developers.robertsspaceindustries.com/sc/sdk/5.0.0/api/), [pinned SDK](https://github.com/cig-oss/starcitizen-sdk/tree/sc-5.0.4).

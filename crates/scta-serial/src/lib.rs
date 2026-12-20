@@ -1,4 +1,5 @@
 //! One periodic writer per connected device. No outbound backlog.
+mod commands;
 mod receive;
 
 use anyhow::{Context, Result};
@@ -7,6 +8,7 @@ use scta_core::{
     config::{Device, MOCK_PORT},
 };
 use scta_expressions::Template;
+use scta_telemetry::GameActions;
 use std::{
     collections::VecDeque,
     io,
@@ -18,7 +20,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{oneshot, watch},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::{self, MissedTickBehavior},
 };
 use tokio_serial::{SerialPort, SerialPortBuilderExt, SerialStream};
@@ -91,6 +93,16 @@ impl Worker {
         monitor: Monitor,
         recorder: Recorder,
     ) -> Result<Self> {
+        Self::connect_with_actions(device, frames, monitor, recorder, None)
+    }
+
+    pub fn connect_with_actions(
+        device: Device,
+        frames: Receiver,
+        monitor: Monitor,
+        recorder: Recorder,
+        actions: Option<GameActions>,
+    ) -> Result<Self> {
         device.validate()?;
         let (stats_tx, stats) = watch::channel(Stats::default());
         let session = Session {
@@ -102,6 +114,7 @@ impl Worker {
             frames,
             monitor,
             stats: stats_tx,
+            actions,
         };
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(session.run(recorder, stopped));
@@ -183,6 +196,7 @@ struct Session {
     after_open: Template,
     periodic: Template,
     before_close: Template,
+    actions: Option<GameActions>,
 }
 
 impl Session {
@@ -253,7 +267,7 @@ impl Session {
     async fn connected(&self, output: &mut Output, stop: &mut oneshot::Receiver<()>) -> Result<()> {
         let mut lines = receive::Lines::new(&self.monitor, &self.device.name);
         let result = self.exchange(output, stop, &mut lines).await;
-        lines.flush();
+        lines.flush_partial();
         result
     }
 
@@ -277,6 +291,7 @@ impl Session {
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last_error = None;
         let mut buffer = [0; 512];
+        let mut actions = JoinSet::new();
         loop {
             // A slow port can have a TX tick ready after every write. Fair selection
             // gives incoming diagnostics a turn even at that throughput limit.
@@ -287,7 +302,8 @@ impl Session {
                     started = true;
                     ticks.reset_immediately();
                 }
-                _ = &mut idle, if lines.pending() => lines.flush(),
+                _ = &mut idle, if lines.pending() => lines.flush_partial(),
+                _ = actions.join_next(), if !actions.is_empty() => {}
                 _ = ticks.tick(), if started => {
                     let frame = self.frames.borrow().clone();
                     match self.periodic.render(&frame) {
@@ -308,7 +324,11 @@ impl Session {
                     let count = result.context("Serial read failed")?;
                     anyhow::ensure!(count != 0, "Serial port closed");
                     self.stats.send_modify(|s| s.received_bytes += count as u64);
-                    lines.feed(&buffer[..count]);
+                    lines.feed(&buffer[..count], |line| {
+                        if started && self.device.accept_game_actions {
+                            commands::dispatch(line, self.actions.as_ref(), &self.monitor, &mut actions);
+                        }
+                    });
                     idle.as_mut().reset(time::Instant::now() + Duration::from_millis(250));
                 }
             }

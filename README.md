@@ -32,6 +32,12 @@ Select **Automatically reconnect to this port** to recover after unplugging the 
 
 Under **Connection messages**, enter one optional block for **After port opens** and one for **Before SCTA disconnects**. For example, a board whose firmware recognizes a line containing `RESET` could use `RESET\n` as its closing block. The Arduino sketch must implement that command. If the board reboots when the COM port opens, set **After opening, wait** to its boot time before sending the opening block or periodic telemetry.
 
+## Trigger game actions from a serial device
+
+Connect the **Live game** source and open **Actions** to see the IDs the game reports, their categories and whether they support holding. Click an ID to copy its serial command. In **Serial devices**, select **Accept game action commands** for the device before connecting it.
+
+Have the device send a line such as `ACTION v_invoke_ping` when its button is pressed, if that action appears in your catalog. For Arduino, `Serial.println("ACTION v_invoke_ping");` sends the command and its line ending. See the request and game result in **Diagnostics → Device traffic**. [Serial action protocol](docs/SERIAL_PROTOCOL.md#game-action-commands)
+
 ## Data and support
 
 Telemetry stays in memory in this application and is sent to the local serial outputs you select. Closing SCTA clears the diagnostic history and in-memory game passphrase. Settings JSON contains the source, socket address and the settings for each device. **Save settings** shows the file path. Remove that file to restore defaults. The app sends no analytics.

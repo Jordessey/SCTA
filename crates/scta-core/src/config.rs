@@ -30,6 +30,8 @@ pub struct Device {
     pub after_open: String,
     #[serde(default)]
     pub before_close: String,
+    #[serde(default)]
+    pub accept_game_actions: bool,
 }
 
 pub const MOCK_PORT: &str = "mock://recorder";
@@ -45,6 +47,7 @@ impl Default for Device {
             open_delay_ms: 0,
             after_open: String::new(),
             before_close: String::new(),
+            accept_game_actions: false,
             name: "Instrument panel".into(),
             port: MOCK_PORT.into(),
             baud_rate: 115200,
@@ -140,6 +143,7 @@ mod tests {
         let device: Device = serde_json::from_str(old).unwrap();
         assert!(device.auto_reconnect);
         assert!(device.after_open.is_empty() && device.before_close.is_empty());
+        assert!(!device.accept_game_actions);
         assert_eq!(device.open_delay_ms, 0);
         assert_eq!(device.port, "COM7");
     }
@@ -153,6 +157,7 @@ mod tests {
         config.devices[0].auto_reconnect = false;
         config.devices[0].open_delay_ms = 1500;
         config.devices[0].after_open = "HELLO".into();
+        config.devices[0].accept_game_actions = true;
         config.devices[0].before_close = "RESET".into();
         config.devices.push(Device {
             name: "Second instrument".into(),

@@ -7,6 +7,7 @@ use scta_core::{
     config::{Config, Device, MOCK_PORT, Source},
     store,
 };
+use scta_telemetry::GameActions;
 
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use tokio::{runtime::Builder, sync::oneshot, task::JoinHandle};
@@ -37,6 +38,7 @@ fn main() -> eframe::Result {
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Telemetry,
+    Actions,
     Serial,
     Diagnostics,
 }
@@ -48,6 +50,7 @@ struct App {
     active_source: Source,
     frames: Receiver,
     source_task: Option<JoinHandle<()>>,
+    actions: Option<GameActions>,
     monitor: Monitor,
     devices: Vec<DevicePanel>,
     selected: usize,
@@ -58,6 +61,7 @@ struct App {
     scan: Option<oneshot::Receiver<Result<Vec<String>, String>>>,
     tab: Tab,
     search: String,
+    action_search: String,
     notice: String,
 }
 
@@ -104,6 +108,7 @@ impl App {
             active_source,
             frames,
             source_task: task,
+            actions: None,
             monitor,
             next_id: devices.len() + 1,
             devices,
@@ -114,6 +119,7 @@ impl App {
             scan: None,
             tab: Tab::Telemetry,
             search: String::new(),
+            action_search: String::new(),
             notice,
         };
         app.scan_ports();
@@ -138,16 +144,68 @@ impl App {
         self.frames = rx;
 
         self.active_source = self.source;
-        self.source_task = Some(match self.active_source {
-            Source::Live => tokio::spawn(scta_telemetry::live(
-                address,
-                self.secret.clone(),
-                tx,
-                self.monitor.clone(),
-            )),
-            Source::Simulated => tokio::spawn(scta_telemetry::simulate(tx)),
-        });
+        let (task, actions) = match self.active_source {
+            Source::Live => {
+                let (task, actions) = scta_telemetry::start_live(
+                    address,
+                    self.secret.clone(),
+                    tx,
+                    self.monitor.clone(),
+                );
+                (task, Some(actions))
+            }
+            Source::Simulated => (tokio::spawn(scta_telemetry::simulate(tx)), None),
+        };
+        self.source_task = Some(task);
+        self.actions = actions;
         self.notice.clear();
+    }
+    fn actions_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Game actions");
+        let Some(game) = &self.actions else {
+            ui.label("Connect to the live game to see available actions.");
+            return;
+        };
+        let actions = match game.catalog() {
+            Ok(actions) => actions,
+            Err(reason) => {
+                ui.label(reason.as_ref());
+                return;
+            }
+        };
+        if actions.is_empty() {
+            ui.label("The game reported no triggerable actions.");
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Filter");
+            ui.text_edit_singleline(&mut self.action_search);
+        });
+        ui.small("Click an action ID to copy its serial command.");
+        let query = self.action_search.trim().to_ascii_lowercase();
+        let filtered: Vec<_> = actions
+            .iter()
+            .filter(|action| {
+                action.action_name.to_ascii_lowercase().contains(&query)
+                    || action.category.to_ascii_lowercase().contains(&query)
+            })
+            .collect();
+        if filtered.is_empty() {
+            ui.label("No matching actions.");
+        }
+        egui::ScrollArea::vertical().show_rows(ui, 20., filtered.len(), |ui, range| {
+            for action in &filtered[range] {
+                ui.horizontal(|ui| {
+                    if ui.link(&action.action_name).clicked() {
+                        ui.ctx().copy_text(format!("ACTION {}", action.action_name));
+                    }
+                    ui.weak(&action.category);
+                    if action.holdable {
+                        ui.weak("Hold supported");
+                    }
+                });
+            }
+        });
     }
     fn source_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Telemetry source");
@@ -252,8 +310,12 @@ impl App {
         match action {
             DeviceAction::Scan => self.scan_ports(),
             DeviceAction::Connect => {
-                if let Err(message) = connect_device(&mut self.devices, self.selected, &self.frames)
-                {
+                if let Err(message) = connect_device(
+                    &mut self.devices,
+                    self.selected,
+                    &self.frames,
+                    self.actions.as_ref(),
+                ) {
                     self.notice = message;
                 } else {
                     self.notice.clear();
@@ -350,6 +412,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 for (tab, title) in [
                     (Tab::Telemetry, "Telemetry"),
+                    (Tab::Actions, "Actions"),
                     (Tab::Serial, "Serial devices"),
                     (Tab::Diagnostics, "Diagnostics"),
                 ] {
@@ -365,6 +428,7 @@ impl eframe::App for App {
         });
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::Telemetry => self.source_panel(ui),
+            Tab::Actions => self.actions_panel(ui),
             Tab::Serial => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.serial_panel(ui));
             }
@@ -397,6 +461,7 @@ fn connect_device(
     devices: &mut [DevicePanel],
     selected: usize,
     frames: &Receiver,
+    actions: Option<&GameActions>,
 ) -> Result<(), String> {
     let port = &devices[selected].config.port;
     if devices[selected].busy() {
@@ -409,7 +474,7 @@ fn connect_device(
     {
         return Err(format!("{port} is in use by {}.", owner.config.name));
     }
-    devices[selected].connect(frames.clone())
+    devices[selected].connect(frames.clone(), actions.cloned())
 }
 
 #[cfg(windows)]
@@ -440,7 +505,7 @@ mod tests {
             DevicePanel::new(2, missing),
             DevicePanel::new(3, Device::default()),
         ];
-        connect_device(&mut devices, 0, &frames).unwrap();
+        connect_device(&mut devices, 0, &frames, None).unwrap();
         let mut stats = devices[0].worker.as_ref().unwrap().stats.clone();
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -450,14 +515,14 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(
-            connect_device(&mut devices, 1, &frames)
+            connect_device(&mut devices, 1, &frames, None)
                 .unwrap_err()
                 .contains("in use")
         );
-        connect_device(&mut devices, 2, &frames).unwrap();
+        connect_device(&mut devices, 2, &frames, None).unwrap();
         devices[0].worker.take().unwrap().close().await;
         assert!(devices[2].busy());
-        connect_device(&mut devices, 1, &frames).unwrap();
+        connect_device(&mut devices, 1, &frames, None).unwrap();
         for d in &mut devices {
             if let Some(w) = d.worker.take() {
                 w.close().await;

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Discover the live game's supported actions and let enabled serial devices trigger taps and holds.
+
 ## 0.3.0
 
 - Add, configure, connect and remove serial devices independently. Each instrument uses the same telemetry source and keeps its own settings across launches.
