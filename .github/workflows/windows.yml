@@ -1,0 +1,41 @@
+name: Windows x64
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: rustup default stable
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --workspace --release
+      - name: Assemble portable package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package/proto -Force
+          Copy-Item target/release/scta-desktop.exe, README.md package/
+          Copy-Item proto/LICENSE, proto/NOTICE package/proto/
+          Copy-Item -Recurse docs package/
+          Copy-Item CHANGELOG.md package/
+          $metadata = cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $notices = foreach ($crate in $metadata.packages | Where-Object source) {
+            "## $($crate.name) $($crate.version)"
+            "$($crate.license)  $($crate.repository)"
+            $root = Split-Path $crate.manifest_path
+            $files = Get-ChildItem -Path $root -Recurse -File | Where-Object {
+              $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT)([-._].*)?$' -or
+              ($crate.name -eq 'epaint_default_fonts' -and $_.Extension -eq '.txt')
+            }
+            foreach ($file in $files) { Get-Content -Raw -LiteralPath $file.FullName }
+          }
+          $notices | Set-Content package/THIRD_PARTY_NOTICES.txt -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SCTA-windows-x64
+          path: package/

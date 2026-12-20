@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "io-util"] }
+tracing = "0.1"
+scta-core = { path = "crates/scta-core" }
+scta-expressions = { path = "crates/scta-expressions" }
+scta-serial = { path = "crates/scta-serial" }
+scta-telemetry = { path = "crates/scta-telemetry" }
