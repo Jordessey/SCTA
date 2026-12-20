@@ -930,6 +930,7 @@ mod tests {
                     |ui| eframe::App::ui(&mut app, ui, &mut frame),
                 );
                 assert!(!output.shapes.is_empty());
+                output.drop_without_applying_deltas();
             }
         }
         app.source_task.take().unwrap().abort();

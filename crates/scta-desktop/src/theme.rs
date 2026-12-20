@@ -182,7 +182,7 @@ mod tests {
     fn short_rows_keep_the_scroll_area_at_the_right_edge() {
         let ctx = egui::Context::default();
         install(&ctx);
-        let _ = ctx.run_ui(
+        let output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -202,5 +202,6 @@ mod tests {
                 });
             },
         );
+        output.drop_without_applying_deltas();
     }
 }
