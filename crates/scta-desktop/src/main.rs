@@ -22,12 +22,15 @@ fn main() -> eframe::Result {
         .build()
         .map_err(|e| eframe::Error::AppCreation(Box::new(e)))?;
     let _entered = runtime.enter();
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/scta.png"))
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     eframe::run_native(
         "Star Citizen Telemetry Agent",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([1080., 740.])
-                .with_min_inner_size([540., 450.]),
+                .with_min_inner_size([540., 450.])
+                .with_icon(icon),
             ..Default::default()
         },
         Box::new(|cc| {
