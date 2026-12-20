@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod credentials;
 mod device;
+#[cfg(windows)]
+mod installation;
 mod settings;
 mod theme;
 #[cfg(windows)]
@@ -19,6 +21,18 @@ use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, time::Duration}
 use tokio::{runtime::Builder, sync::oneshot, task::JoinHandle};
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    let _installation_guard = {
+        use eframe::Error::AppCreation;
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--remove-user-data"))
+        {
+            return Config::path()
+                .and_then(|path| credentials::remove_saved_data(&path))
+                .map_err(|error| AppCreation(error.into()));
+        }
+        installation::keep_running_marker().map_err(|error| AppCreation(Box::new(error)))?
+    };
+
     tracing_subscriber::fmt().with_target(false).init();
     let runtime = Builder::new_multi_thread()
         .worker_threads(2)

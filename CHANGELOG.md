@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add a per-user Windows installer, with shortcuts and optional removal of saved settings and the telemetry passphrase on uninstall.
 - Restore the last serial connection choices and start live telemetry automatically when the passphrase is saved.
 - Retry unavailable live telemetry every five seconds and keep SCTA running in the Windows notification area when minimized.
 

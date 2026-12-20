@@ -1,0 +1,10 @@
+Star Citizen Telemetry Agent (SCTA)
+
+SCTA sends game telemetry to the serial devices you configure. You can enable game action commands per device. Live telemetry and actions depend on the game's settings and available fields and actions. The simulator can be used without the game.
+
+SCTA sends no analytics. It connects to the game telemetry address you enter and sends selected data to your configured serial devices. Your configuration is stored in your Windows profile. SCTA only stores the game telemetry passphrase in Windows Credential Manager if you choose to remember it.
+
+You can remove SCTA through Windows Settings. Uninstall keeps your settings and passphrase by default and gives you the option to delete both. Installed and portable copies use the same settings and passphrase for your Windows account.
+
+Guide and privacy information: https://scta.jsharplin.online/
+Support: https://github.com/Jordessey/SCTA/issues

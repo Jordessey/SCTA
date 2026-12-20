@@ -18,7 +18,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path package/proto -Force
-          Copy-Item target/release/scta-desktop.exe, README.md package/
+          Copy-Item target/release/scta-desktop.exe, README.md, LICENSE package/
           Copy-Item proto/LICENSE, proto/NOTICE package/proto/
           Copy-Item -Recurse docs package/
           Copy-Item CHANGELOG.md package/
@@ -39,3 +39,35 @@ jobs:
         with:
           name: SCTA-windows-x64
           path: package/
+      - name: Install Inno Setup compiler
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $installer
+          $expected = 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c'
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Inno Setup download checksum mismatch.'
+          }
+
+          $innoDir = Join-Path $env:RUNNER_TEMP 'inno-setup'
+          $process = Start-Process $installer -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$innoDir`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Inno Setup installation failed with exit code $($process.ExitCode)." }
+          $innoDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build SCTA installer
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = ($metadata.packages | Where-Object name -eq 'scta-desktop').version
+          if (!$version) { throw 'Could not determine the SCTA version.' }
+          ISCC.exe "/DAppVersion=$version" installer/scta.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify Windows installation lifecycle
+        shell: pwsh
+        timeout-minutes: 4
+        run: ./installer/smoke-test.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SCTA-Setup-windows-x64
+          path: dist/SCTA-Setup-windows-x64.exe
+          if-no-files-found: error

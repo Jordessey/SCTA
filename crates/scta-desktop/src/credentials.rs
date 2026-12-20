@@ -43,6 +43,18 @@ pub fn save(path: &Path, config: &Config, change: Change) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+pub fn remove_saved_data(path: &Path) -> Result<()> {
+    use std::{fs, io::ErrorKind};
+
+    native::write(path, None)?;
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).context("Could not remove the SCTA settings file"),
+    }
+}
+
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod native {
     use super::*;
@@ -112,6 +124,25 @@ mod tests {
         save(&path, &config, Change::Forget).unwrap();
         assert!(!Config::load(&path).unwrap().remember_passphrase);
         assert_eq!(load(&path, config.address).unwrap(), None);
+    }
+
+    #[test]
+    fn uninstall_cleanup_removes_only_scta_settings_and_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let other_file = dir.path().join("notes.txt");
+        std::fs::write(&other_file, b"keep me").unwrap();
+        let config = Config {
+            remember_passphrase: true,
+            ..Config::default()
+        };
+        save(&path, &config, Change::Store("test-only-passphrase".into())).unwrap();
+
+        remove_saved_data(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(load(&path, config.address).unwrap(), None);
+        assert!(other_file.is_file());
+        remove_saved_data(&path).unwrap();
     }
 }
 
