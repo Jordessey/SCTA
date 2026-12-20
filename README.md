@@ -10,6 +10,8 @@ To upgrade, choose **Exit SCTA** from the tray menu if SCTA is running, then run
 
 The portable ZIP is also available. Extract it before opening `scta-desktop.exe`.
 
+In Windows builds, open **Updates → Check for updates** to check GitHub for a newer stable release. An installed copy can download and verify the installer in SCTA. Choose **Open folder and exit SCTA**, then run the installer from that folder. For a portable copy, use the release notes link to get the new ZIP.
+
 ## Try the simulator
 
 1. Start `scta-desktop.exe` on Windows x64, or run `cargo run --locked -p scta-desktop` from a source checkout with stable Rust.
@@ -54,7 +56,7 @@ Have the device send a line such as `ACTION v_invoke_ping` when its button is pr
 
 On Windows, minimizing SCTA sends it to the notification area while telemetry and serial devices keep running. Click the SCTA tray icon to restore the window. Its right-click menu offers **Open SCTA** and **Exit SCTA**.
 
-Telemetry stays in memory in this application and is sent to the local serial outputs you select. Closing SCTA clears the diagnostic history and in-memory game passphrase. Settings JSON contains the source, socket address, whether to remember the passphrase and the settings for each device. The passphrase itself is stored in the OS credential store only when you opt in. **Save settings** shows the settings file path. The app sends no analytics.
+Telemetry stays in memory in this application and is sent to the local serial outputs you select. Closing SCTA clears the diagnostic history and in-memory game passphrase. Settings JSON contains the source, socket address, whether to remember the passphrase and the settings for each device. The passphrase itself is stored in the OS credential store only when you opt in. **Save settings** shows the settings file path. The app sends no analytics. Choosing to check for or download an update makes an HTTPS request to GitHub without sending telemetry, device settings or your passphrase.
 
 This independent project uses unchanged schemas from Cloud Imperium Games. The SDK licence and upstream notice are in [proto](proto/). This project is not endorsed by Cloud Imperium Games or Roberts Space Industries. For project support or privacy questions, contact the maintainer through [the repository](https://github.com/Jordessey/SCTA).
 

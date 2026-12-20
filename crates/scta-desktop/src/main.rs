@@ -7,6 +7,10 @@ mod settings;
 mod theme;
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod update_panel;
+#[cfg(any(windows, test))]
+mod updates;
 use device::{DeviceAction, DevicePanel};
 use eframe::egui::{self, RichText};
 use scta_core::{
@@ -69,6 +73,8 @@ enum Tab {
     Actions,
     Serial,
     Diagnostics,
+    #[cfg(windows)]
+    Updates,
 }
 
 impl Tab {
@@ -78,6 +84,8 @@ impl Tab {
             Self::Actions => "Game actions",
             Self::Serial => "Serial devices",
             Self::Diagnostics => "Diagnostics",
+            #[cfg(windows)]
+            Self::Updates => "Updates",
         }
     }
 }
@@ -110,6 +118,8 @@ struct App {
     search: String,
     action_search: String,
     notice: String,
+    #[cfg(windows)]
+    updates: update_panel::UpdatePanel,
 }
 
 impl App {
@@ -196,6 +206,8 @@ impl App {
             search: String::new(),
             action_search: String::new(),
             notice,
+            #[cfg(windows)]
+            updates: update_panel::UpdatePanel::new(),
         };
         app.scan_ports();
         if app.active_source == Source::Simulated || app.credential_load.is_none() {
@@ -703,6 +715,8 @@ impl App {
                     (Tab::Actions, "Actions"),
                     (Tab::Serial, "Serial devices"),
                     (Tab::Diagnostics, "Diagnostics"),
+                    #[cfg(windows)]
+                    (Tab::Updates, "Updates"),
                 ] {
                     let selected = self.tab == tab;
                     let button = egui::Button::new(RichText::new(title).color(if selected {
@@ -814,6 +828,8 @@ impl eframe::App for App {
                         theme::list_scroll().show(ui, |ui| self.serial_panel(ui));
                     }
                     Tab::Diagnostics => self.diagnostics(ui),
+                    #[cfg(windows)]
+                    Tab::Updates => self.updates.show(ui),
                 }
             });
         if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {

@@ -39,6 +39,14 @@ Keep the installer's `AppId` stable across versions so a new setup updates the e
 
 The Windows workflow checks installation, reinstallation, shortcuts, removal, and the default and opt-in data removal paths. To manually verify the interactive flow, start the installed app, minimize it to the tray, and confirm that setup and uninstall ask you to close SCTA. Exit from the tray and try again. Verify that your settings load after reinstall and that choosing to remove them also clears the saved passphrase.
 
+## Publish a Windows release
+
+1. Set the new version in the workspace `Cargo.toml`, update `Cargo.lock` and move the release changes out of the Unreleased section of `CHANGELOG.md`. Merge these changes into `main`.
+2. Run **Actions → Windows x64 → Run workflow** on `main` and select **Prepare a GitHub Release draft from main**. The workflow verifies and builds both packages, then uploads them to a draft for `v<version>` targeting that build's commit. A version such as `0.4.0-rc.1` prepares a pre-release draft.
+3. Review the generated notes, test the packages, and publish the draft on GitHub. Mark a stable release as the latest release so SCTA can find it. The website picks up the public assets without a site deploy.
+
+SCTA checks GitHub's latest stable release on demand and ignores versions at or below its own. The Windows updater only stages the expected installer filename when GitHub reports its size and SHA-256 digest. Downloads retain the Windows Internet zone marker so Windows applies its normal checks when the user runs the installer from Downloads.
+
 ## Project website
 
 Serve the static site locally with `python3 -m http.server 3000 --directory site`. The `site/` directory can also be served by any static web host.

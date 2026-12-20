@@ -1,10 +1,19 @@
 name: Windows x64
-on: [pull_request, workflow_dispatch]
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      draft_release:
+        description: Prepare a GitHub Release draft from main
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: windows-2022
+    outputs:
+      version: ${{ steps.installer.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
@@ -57,6 +66,7 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Inno Setup installation failed with exit code $($process.ExitCode)." }
           $innoDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: Build SCTA installer
+        id: installer
         shell: pwsh
         run: |
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
@@ -65,6 +75,7 @@ jobs:
           if (!$version) { throw 'Could not determine the SCTA version.' }
           ISCC.exe "/DAppVersion=$version" installer/scta.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "version=$version" >> $env:GITHUB_OUTPUT
       - name: Verify Windows installation lifecycle
         shell: pwsh
         timeout-minutes: 4
@@ -74,3 +85,43 @@ jobs:
           name: SCTA-Setup-windows-x64
           path: dist/SCTA-Setup-windows-x64.exe
           if-no-files-found: error
+  draft-release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.draft_release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: scta-release-draft
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SCTA-windows-x64
+          path: portable
+      - uses: actions/download-artifact@v4
+        with:
+          name: SCTA-Setup-windows-x64
+          path: setup
+      - name: Create GitHub Release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCTA_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          test -n "$SCTA_VERSION"
+          tag="v$SCTA_VERSION"
+          existing_tag=$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$tag")
+          if [[ -n "$existing_tag" ]]; then
+            echo "Tag $tag already exists. Change the Cargo version before staging another release." >&2
+            exit 1
+          fi
+          (cd portable && zip -q -r ../SCTA-windows-x64.zip .)
+          channel=()
+          if [[ "${SCTA_VERSION%%+*}" == *-* ]]; then
+            channel+=(--prerelease)
+          fi
+          gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "SCTA $SCTA_VERSION" \
+            --draft "${channel[@]}" --generate-notes \
+            --notes 'Windows packages are unsigned. [Code signing policy](https://scta.jsharplin.online/#code-signing-policy).' \
+            setup/SCTA-Setup-windows-x64.exe SCTA-windows-x64.zip
