@@ -4,7 +4,7 @@ Each connection runs an independent Tokio task. At the configured 1–60 Hz it r
 
 After each open, SCTA waits the optional boot delay (0–30 seconds), sends the opening block once, then starts periodic messages. On a deliberate disconnect or normal application exit, SCTA finishes the in-flight write, attempts the closing block once, waits briefly for the serial output queue to drain and releases the port. An unexpected USB loss skips the closing block. A later reconnect starts a new session with its own opening block and the latest telemetry.
 
-Both blocks use the periodic template syntax below, including explicit line endings and optional fallbacks. Empty blocks send zero bytes. If a block references unavailable telemetry, it is skipped and logged. For reset or initialization commands that should work with the game offline, use a literal block. The host can report a write but has no acknowledgement that the firmware executed a command. Older settings start with empty blocks, zero boot delay and automatic reconnection enabled.
+Both blocks use the periodic template syntax below, including explicit line endings and optional fallbacks. Empty blocks send zero bytes. Properties that are unavailable when a block is sent render as `null` by default. The host can report a write but has no acknowledgement that the firmware executed a command. Older settings start with empty blocks, zero boot delay and automatic reconnection enabled.
 
 Each device uses 8N1, no flow control and UTF-8. ASCII templates and ASCII values therefore produce ASCII bytes. There is no implicit header, separator or line ending. Empty output is skipped.
 
@@ -13,13 +13,15 @@ Each device uses 8N1, no flow control and UTF-8. ASCII templates and ASCII value
 | `{path}` | Current property as text. Booleans are `true` or `false`. |
 | `{path:0}` | Round to a whole number. Integer values retain their full precision. |
 | `{path:0.00}` | Two decimal places with a period. Up to nine places are supported. |
-| `{path:0.0\|NA}` | Emit the literal fallback `NA` for a missing, stale or disconnected field. |
+| `{path:0.0\|NA}` | Emit the literal fallback `NA` when the property cannot supply a valid value for the placeholder. |
 | `{{` and `}}` | Literal braces. |
 | `\r`, `\n`, `\t`, `\\` | Carriage return, line feed, tab and backslash. |
 
-A missing value without a fallback or an invalid format suppresses the complete message. Preview reports the reason. The worker logs repeated identical errors once until a successful evaluation. Templates are compiled on edit and on connection. The preview shows escaped text and up to 96 encoded bytes. The bounded monitor keeps the newest 128 entries. The test recorder keeps the newest 32 writes.
+Each placeholder emits the lowercase text `null` when its property is missing, telemetry is stale or disconnected, a float is non-finite, or a numeric format is applied to a nonnumeric value. An explicit fallback takes precedence, and an empty fallback such as `{path|}` emits no bytes for that placeholder. The rest of the message is rendered as usual.
 
-Example: `G={sim.gear}\r\n` evaluates to hex `47 3D 66 61 6C 73 65 0D 0A` when the simulated gear is false.
+Templates are compiled on edit and on connection. The preview shows syntax errors, or escaped text and up to 96 encoded bytes for a rendered message. The worker logs repeated identical render errors once until a successful evaluation. The bounded monitor keeps the newest 128 entries. The test recorder keeps the newest 32 writes.
+
+When the simulated gear is false, `G={sim.gear}\r\n` renders as `G=false\r\n`, with hex bytes `47 3D 66 61 6C 73 65 0D 0A`. When the gear property is unavailable, the same template renders as `G=null\r\n`.
 
 [SimHub custom serial devices reference](https://github.com/SHWotever/SimHub/wiki/Custom-serial-devices)
 

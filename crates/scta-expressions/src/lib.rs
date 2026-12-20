@@ -102,7 +102,7 @@ impl Template {
         Ok(Self(parts))
     }
 
-    /// Missing or stale values skip the complete message unless given an explicit fallback.
+    /// Unusable property values render as `null` unless given an explicit fallback.
     pub fn render(&self, frame: &Snapshot) -> Result<String> {
         let mut out = String::new();
         let fresh = frame.fresh();
@@ -114,13 +114,13 @@ impl Template {
                     precision,
                     fallback,
                 } => {
-                    let value = frame.fields.get(path).filter(|_| fresh).map(|p| &p.value);
+                    let value = frame
+                        .fields
+                        .get(path)
+                        .filter(|_| fresh)
+                        .map(|p| &p.value)
+                        .filter(|v| !matches!(v, Value::Float(n) if !n.is_finite()));
                     match (value, precision) {
-                        (None, _) => out.push_str(
-                            fallback
-                                .as_deref()
-                                .ok_or_else(|| anyhow!("Unavailable or stale property: {path}"))?,
-                        ),
                         (Some(v), None) => write!(out, "{v}")?,
                         (Some(Value::Float(v)), Some(p)) => write!(out, "{v:.p$}")?,
                         (Some(v @ (Value::Signed(_) | Value::Unsigned(_))), Some(p)) => {
@@ -132,7 +132,7 @@ impl Template {
                                 }
                             }
                         }
-                        _ => bail!("Numeric format requires a number: {path}"),
+                        _ => out.push_str(fallback.as_deref().unwrap_or("null")),
                     }
                 }
             }
@@ -175,10 +175,28 @@ mod tests {
             t.render(&s).unwrap(),
             "{12.38},false,18446744073709551615.0,0,pilot/ON,NA\r\n\\"
         );
-        assert!(Template::parse("{enabled:0}").unwrap().render(&s).is_err());
+        let t = Template::parse(r"V={v:0.0};M={missing};I={enabled:0};F={enabled:0|NA}\n").unwrap();
+        assert_eq!(t.render(&s).unwrap(), "V=12.4;M=null;I=null;F=NA\n");
         s.received = Some(Instant::now() - STALE_AFTER);
-        assert!(t.render(&s).is_err());
-        assert_eq!(Template::parse("{v|?}").unwrap().render(&s).unwrap(), "?");
+        assert_eq!(t.render(&s).unwrap(), "V=null;M=null;I=null;F=NA\n");
+        s.received = Some(Instant::now());
+        assert_eq!(t.render(&s).unwrap(), "V=12.4;M=null;I=null;F=NA\n");
+    }
+    #[test]
+    fn non_finite_numbers_use_null_or_explicit_fallback() {
+        let t = Template::parse("{v},{v:0.0},{v|NA},{v|}").unwrap();
+        let mut s = Snapshot::status(State::Streaming);
+        s.received = Some(Instant::now());
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            s.fields.insert(
+                "v".into(),
+                Property {
+                    kind: "double",
+                    value: Value::Float(v),
+                },
+            );
+            assert_eq!(t.render(&s).unwrap(), "null,null,NA,");
+        }
     }
     #[test]
     fn rejects_malformed_templates() {
