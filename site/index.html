@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Send Star Citizen telemetry to USB serial instruments and trigger in-game actions from your own controls with SCTA.">
+  <meta name="theme-color" content="#171719">
+  <title>SCTA · Star Citizen Telemetry Agent</title>
+  <link rel="icon" type="image/png" href="assets/scta.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="downloads.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="./" aria-label="SCTA home">
+        <img src="assets/scta.png" alt="" width="38" height="38">
+        <span>SCTA</span>
+      </a>
+      <nav aria-label="Main">
+        <a href="#setup">Setup</a>
+        <a href="#serial">Serial guide</a>
+        <a href="#download">Downloads</a>
+      </nav>
+      <a class="source-nav" href="https://github.com/Jordessey/SCTA">GitHub</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="shell hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Open source · Windows x64</p>
+          <h1 id="hero-title">Star Citizen<br>Telemetry Agent<span class="accent">.</span></h1>
+          <p class="hero-description">Bring live game data to your cockpit displays and trigger in-game actions from your own serial controls.</p>
+          <div class="actions">
+            <a class="button button-primary" href="#download">Get SCTA <span aria-hidden="true">↓</span></a>
+            <a class="button button-outline" href="#setup">Setup guide <span aria-hidden="true">→</span></a>
+          </div>
+        </div>
+
+        <figure class="app-preview">
+          <img src="assets/serial-devices.webp" alt="SCTA’s Serial devices screen showing an instrument connection and the rendered message preview." width="1180" height="812" fetchpriority="high">
+        </figure>
+      </div>
+    </section>
+
+    <div class="highlights">
+      <ul class="shell highlight-grid">
+        <li><strong>Live telemetry</strong><span>Choose the fields each display needs.</span></li>
+        <li><strong>Serial instruments</strong><span>Set a template and send rate per device.</span></li>
+        <li><strong>Game actions</strong><span>Send taps and timed holds from hardware.</span></li>
+      </ul>
+    </div>
+
+    <section class="shell content-section" id="setup" aria-labelledby="setup-title">
+      <h2 id="setup-title">Get started</h2>
+      <ol class="setup-grid">
+        <li>
+          <h3>Try the simulator</h3>
+          <p>Open SCTA and choose <strong>Serial devices</strong>. Select <strong>Mock recorder</strong> and click <strong>Connect serial</strong> to try the message preview and output without a board or a running game.</p>
+        </li>
+        <li>
+          <h3>Connect Star Citizen</h3>
+          <p>In the game, enable <strong>Game Telemetry</strong> under <strong>Options → Comms, FOIP, VR &amp; Head Tracking</strong>. In SCTA, select <strong>Live game</strong>, use <code>127.0.0.1:2942</code> for the same PC, enter the telemetry passphrase and click <strong>Apply source</strong>. Disconnect serial devices before switching sources.</p>
+        </li>
+        <li>
+          <h3>Connect your board</h3>
+          <p>Plug in your board and close any serial monitor using its COM port. In <strong>Serial devices</strong>, choose that port and match the baud rate in your firmware. Set your message template and transmission rate, then click <strong>Connect serial</strong> and <strong>Save settings</strong>.</p>
+        </li>
+      </ol>
+      <details class="setup-detail">
+        <summary>Reconnect automatically</summary>
+        <p>Enable <strong>Remember passphrase</strong> with <strong>Live game</strong> selected and save your settings. SCTA retries the game connection every five seconds after a failed attempt. Devices left connected reopen on startup. Enable <strong>Automatically reconnect to this port</strong> to retry when a port is missing, or click <strong>Disconnect serial</strong> to leave a device disconnected on the next launch.</p>
+      </details>
+    </section>
+
+    <section class="serial-section" id="serial" aria-labelledby="serial-title">
+      <div class="shell content-section">
+        <h2 id="serial-title">Serial device guide</h2>
+        <p class="section-intro">Use matching baud rates on SCTA and your board. The serial format is UTF-8, 8 data bits, no parity, one stop bit and no flow control.</p>
+        <div class="guide-grid">
+          <article class="guide-card">
+            <div class="guide-heading">
+              <p class="direction">SCTA <span aria-hidden="true">→</span> device</p>
+              <h3>Send telemetry</h3>
+            </div>
+            <p>Copy a field path from <strong>Telemetry</strong> into your device’s message template. Add <code>\n</code> if your firmware reads a line at a time.</p>
+            <div class="code-example">
+              <div class="code-label">Simulator template</div>
+              <pre><code>SPEED={sim.speed:0.0}\n</code></pre>
+            </div>
+            <div class="code-example">
+              <div class="code-label">Live game template</div>
+              <pre><code>SEQ={header.sequence}\n</code></pre>
+            </div>
+            <p>Unavailable fields send <code>null</code> by default. Use a fallback such as <code>{sim.speed:0.0|NA}</code> if your display expects a different value. Each device can send at 1–60 Hz.</p>
+          </article>
+          <article class="guide-card">
+            <div class="guide-heading">
+              <p class="direction">Device <span aria-hidden="true">→</span> SCTA</p>
+              <h3>Trigger game actions</h3>
+            </div>
+            <p>Enable <strong>Game Telemetry Actions</strong> in Star Citizen and <strong>Accept game action commands</strong> for the device in SCTA. Copy an action ID from the live <strong>Actions</strong> list.</p>
+            <div class="code-example">
+              <div class="code-label">Tap</div>
+              <pre><code>ACTION &lt;id&gt;</code></pre>
+            </div>
+            <div class="code-example">
+              <div class="code-label">Hold for 750 ms</div>
+              <pre><code>ACTION &lt;id&gt; 750</code></pre>
+            </div>
+            <p>Replace <code>&lt;id&gt;</code> with the exact ID and end the line with LF, CR or CRLF. Holdable actions accept 1–10,000 ms. Check <strong>Diagnostics → Device traffic</strong> for the game’s reply.</p>
+          </article>
+        </div>
+        <a class="text-link" href="https://github.com/Jordessey/SCTA/blob/main/docs/SERIAL_PROTOCOL.md">Read the full serial protocol</a>
+      </div>
+    </section>
+
+    <section class="shell content-section" id="download" aria-labelledby="download-title">
+      <div class="download-panel">
+        <div>
+          <p class="eyebrow">Windows x64</p>
+          <h2 id="download-title">Download SCTA</h2>
+          <p id="release-status" class="download-status" role="status">Check GitHub Releases for published Windows packages.</p>
+        </div>
+        <div class="download-links">
+          <ul id="release-assets" aria-label="Windows downloads" hidden></ul>
+          <a id="release-page" class="button button-outline" href="https://github.com/Jordessey/SCTA/releases">GitHub Releases</a>
+          <a class="policy-link" href="#code-signing-policy">Code signing policy</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="shell policy-section" id="code-signing-policy" aria-labelledby="signing-title">
+      <h2 id="signing-title">Code signing policy</h2>
+      <p>SCTA plans to use free code signing from <a href="https://about.signpath.io/">SignPath.io</a>, with a certificate from the <a href="https://signpath.org/">SignPath Foundation</a>. Signing is pending. Check the release notes for the signing status of each build.</p>
+      <p><a href="https://github.com/Jordessey">Jordan Sharplin</a> maintains the project, reviews contributions and approves releases.</p>
+      <h3>Privacy</h3>
+      <p>SCTA sends no analytics. It connects to the telemetry address you configure and sends data to the serial devices you select. If you choose to remember the telemetry passphrase, SCTA stores it in your operating system’s credential store. This site checks GitHub for published downloads. See <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub’s privacy statement</a>.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <div>
+        <strong>Star Citizen Telemetry Agent</strong>
+        <p>An independent project. Star Citizen is a trademark of Cloud Imperium Games.</p>
+      </div>
+      <nav aria-label="Project">
+        <a href="https://github.com/Jordessey/SCTA">Source</a>
+        <a href="https://github.com/Jordessey/SCTA/blob/main/LICENSE">MIT license</a>
+        <a href="https://github.com/Jordessey/SCTA/issues">Support</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
