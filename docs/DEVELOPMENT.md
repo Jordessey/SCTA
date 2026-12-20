@@ -33,7 +33,7 @@ Send-on-change messages and scripting remain outside this version. Device freque
 
 ## Windows installer
 
-The **Windows x64** workflow produces both the portable package and `SCTA-Setup-windows-x64.exe`. It builds the installer from the same staged portable files using Inno Setup. To compile locally, stage the package at `package/` as the workflow does and run `ISCC.exe /DAppVersion=<cargo-version> installer/scta.iss` from the repository root. The output goes in `dist/`.
+The **Windows x64** workflow produces both the portable package and `SCTA-Setup-windows-x64.exe`. It links the release build with the static Microsoft C runtime and builds the installer from the staged portable files using Inno Setup. To compile locally, stage the package at `package/` as the workflow does and run `ISCC.exe /DAppVersion=<cargo-version> installer/scta.iss` from the repository root. The output goes in `dist/`.
 
 Keep the installer's `AppId` stable across versions so a new setup updates the existing per-user installation. The installer checks the Windows mutex held by SCTA, including while the window is hidden in the tray. The uninstall data removal option uses the installed application to locate its settings and credential before removing the executable. Silent uninstall keeps both unless you explicitly pass `/PURGESCTADATA`.
 

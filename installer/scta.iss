@@ -16,6 +16,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 AppMutex=Local\SCTA.Running
+SetupMutex=Local\SCTA.Setup
 RestartApplications=no
 UninstallDisplayIcon={app}\scta-desktop.exe
 SetupIconFile=..\crates\scta-desktop\assets\scta.ico
