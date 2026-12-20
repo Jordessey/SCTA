@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod credentials;
 mod device;
+mod theme;
 use device::{DeviceAction, DevicePanel};
 use eframe::egui::{self, RichText};
 use scta_core::{
@@ -24,12 +26,12 @@ fn main() -> eframe::Result {
         "Star Citizen Telemetry Agent",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([870., 660.])
+                .with_inner_size([1080., 740.])
                 .with_min_inner_size([540., 450.]),
             ..Default::default()
         },
         Box::new(|cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            theme::install(&cc.egui_ctx);
             Ok(Box::new(App::new()))
         }),
     )
@@ -42,11 +44,28 @@ enum Tab {
     Serial,
     Diagnostics,
 }
+
+impl Tab {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Telemetry => "Telemetry",
+            Self::Actions => "Game actions",
+            Self::Serial => "Serial devices",
+            Self::Diagnostics => "Diagnostics",
+        }
+    }
+}
+
 struct App {
     source: Source,
     path: Option<PathBuf>,
     address: String,
     secret: String,
+    remember_passphrase: bool,
+    remembered: bool,
+    passphrase_changed: bool,
+    credential_load: Option<oneshot::Receiver<Result<Option<String>, String>>>,
+    saving: Option<oneshot::Receiver<Result<(bool, String), String>>>,
     active_source: Source,
     frames: Receiver,
     source_task: Option<JoinHandle<()>>,
@@ -87,13 +106,26 @@ impl App {
             .map(|(i, d)| DevicePanel::new(i + 1, d))
             .collect();
         let (tx, frames) = store();
+        let credential_load = path
+            .as_ref()
+            .filter(|_| config.remember_passphrase)
+            .map(|path| {
+                let path = path.clone();
+                let address = config.address;
+                let (tx, rx) = oneshot::channel();
+                tokio::task::spawn_blocking(move || {
+                    let _ =
+                        tx.send(credentials::load(&path, address).map_err(|e| format!("{e:#}")));
+                });
+                rx
+            });
         let active_source = config.source;
         let task = match active_source {
             Source::Simulated => Some(tokio::spawn(scta_telemetry::simulate(tx))),
             Source::Live => {
                 tx.send_replace(
                     Snapshot::status(State::Disconnected(
-                        "Enter the game passphrase and apply".into(),
+                        "Apply the live source to connect".into(),
                     ))
                     .into(),
                 );
@@ -105,6 +137,11 @@ impl App {
             source: config.source,
             path,
             secret: String::new(),
+            remember_passphrase: config.remember_passphrase,
+            remembered: config.remember_passphrase,
+            passphrase_changed: false,
+            credential_load,
+            saving: None,
             active_source,
             frames,
             source_task: task,
@@ -161,109 +198,170 @@ impl App {
         self.notice.clear();
     }
     fn actions_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Game actions");
         let Some(game) = &self.actions else {
-            ui.label("Connect to the live game to see available actions.");
+            theme::card(ui, |ui| {
+                ui.label("Connect to the live game to see available actions.")
+            });
             return;
         };
         let actions = match game.catalog() {
             Ok(actions) => actions,
             Err(reason) => {
-                ui.label(reason.as_ref());
-                ui.small("Enable Game Telemetry Actions in Star Citizen’s telemetry options.");
+                theme::card(ui, |ui| {
+                    ui.label(reason.as_ref());
+                    ui.weak("Enable Game Telemetry Actions in Star Citizen’s telemetry options.");
+                });
                 return;
             }
         };
         if actions.is_empty() {
-            ui.label("The game reported no triggerable actions.");
-            ui.small("Enable Game Telemetry Actions in Star Citizen’s telemetry options.");
+            theme::card(ui, |ui| {
+                ui.label("The game reported no triggerable actions.");
+                ui.weak("Enable Game Telemetry Actions in Star Citizen’s telemetry options.");
+            });
             return;
         }
-        ui.horizontal(|ui| {
-            ui.label("Filter");
-            ui.text_edit_singleline(&mut self.action_search);
-        });
-        ui.small("Click an action ID to copy its serial command.");
-        let query = self.action_search.trim().to_ascii_lowercase();
-        let filtered: Vec<_> = actions
-            .iter()
-            .filter(|action| {
-                action.action_name.to_ascii_lowercase().contains(&query)
-                    || action.category.to_ascii_lowercase().contains(&query)
+        let (changed, filtered) = ui
+            .horizontal(|ui| {
+                let width = (ui.available_width() - 92.).clamp(135., 340.);
+                let filter = ui.add(
+                    theme::field(&mut self.action_search, width)
+                        .hint_text("Filter by action ID or category"),
+                );
+                let query = self.action_search.trim().to_ascii_lowercase();
+                let filtered: Vec<_> = actions
+                    .iter()
+                    .filter(|action| {
+                        action.action_name.to_ascii_lowercase().contains(&query)
+                            || action.category.to_ascii_lowercase().contains(&query)
+                    })
+                    .collect();
+                ui.weak(format!("{} actions", filtered.len()));
+                (filter.changed(), filtered)
             })
-            .collect();
+            .inner;
+        ui.weak("Click an action ID to copy its serial command.");
+        ui.add_space(5.);
         if filtered.is_empty() {
-            ui.label("No matching actions.");
+            theme::card(ui, |ui| ui.label("No matching actions."));
+            return;
         }
-        egui::ScrollArea::vertical().show_rows(ui, 20., filtered.len(), |ui, range| {
-            for action in &filtered[range] {
-                ui.horizontal(|ui| {
-                    if ui.link(&action.action_name).clicked() {
-                        ui.ctx().copy_text(format!("ACTION {}", action.action_name));
-                    }
-                    ui.weak(&action.category);
-                    if action.holdable {
-                        ui.weak("Hold supported");
-                    }
-                });
+        ui.spacing_mut().item_spacing.y = 0.;
+        theme::table_header(ui, ["Action ID", "Category", "Input"]);
+        let mut scroll = theme::list_scroll().id_salt("actions list");
+        if changed {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show_rows(ui, theme::ROW_HEIGHT, filtered.len(), |ui, range| {
+            for index in range {
+                let action = filtered[index];
+                theme::table_row(
+                    ui,
+                    Some(index),
+                    [
+                        RichText::new(&action.action_name)
+                            .monospace()
+                            .color(theme::ACCENT),
+                        RichText::new(&action.category).color(theme::MUTED),
+                        RichText::new(if action.holdable { "Tap / hold" } else { "Tap" }),
+                    ],
+                    Some(format!("ACTION {}", action.action_name)),
+                );
             }
         });
     }
     fn source_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Telemetry source");
         let busy = self.devices.iter().any(DevicePanel::busy);
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.source, Source::Simulated, "Simulator");
-                ui.selectable_value(&mut self.source, Source::Live, "Live game");
-            });
-            if self.source == Source::Live {
-                egui::Grid::new("endpoint").show(ui, |ui| {
-                    ui.label("Game address");
-                    ui.text_edit_singleline(&mut self.address);
-                    ui.end_row();
-                    ui.label("Game passphrase");
-                    ui.add(egui::TextEdit::singleline(&mut self.secret).password(true));
-                    ui.end_row();
+        let loading = self.credential_load.is_some();
+        theme::card(ui, |ui| {
+            theme::section(ui, "Telemetry source");
+            ui.add_enabled_ui(!busy && !loading && self.saving.is_none(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.source, Source::Simulated, "Simulator");
+                    ui.selectable_value(&mut self.source, Source::Live, "Live game");
                 });
-                ui.small("Use the passphrase from the game’s telemetry options.");
-            }
-            if ui.button("Apply source").clicked() {
-                self.apply_source();
-            }
-        });
-        if busy {
-            ui.small("Disconnect all serial devices to change the telemetry source.");
-        }
-        ui.separator();
-        ui.heading("Properties");
-        ui.horizontal(|ui| {
-            ui.label("Filter");
-            ui.text_edit_singleline(&mut self.search);
-        });
-        let frame = self.frames.borrow().clone();
-        let filtered: Vec<_> = frame
-            .fields
-            .iter()
-            .filter(|(k, _)| k.contains(self.search.trim()))
-            .collect();
-        ui.label(format!(
-            "{} fields  ·  Click a path to copy it",
-            filtered.len()
-        ));
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show_rows(ui, 20., filtered.len(), |ui, range| {
-                for (key, prop) in &filtered[range] {
-                    ui.horizontal(|ui| {
-                        if ui.link(key.as_str()).clicked() {
-                            ui.ctx().copy_text((*key).clone());
-                        }
-                        ui.weak(prop.kind);
-                        ui.monospace(prop.value.to_string());
-                    });
+                if self.source == Source::Live {
+                    let input_width = (ui.available_width() - 135.).clamp(110., 280.);
+                    egui::Grid::new("endpoint")
+                        .spacing([12., 7.])
+                        .show(ui, |ui| {
+                            ui.label("Game address");
+                            if ui
+                                .add(theme::field(&mut self.address, input_width))
+                                .changed()
+                            {
+                                self.secret.clear();
+                                self.passphrase_changed = true;
+                            }
+                            ui.end_row();
+                            ui.label("Game passphrase");
+                            self.passphrase_changed |= ui
+                                .add(theme::field(&mut self.secret, input_width).password(true))
+                                .changed();
+                            ui.end_row();
+                        });
+                    ui.checkbox(&mut self.remember_passphrase, "Remember passphrase")
+                        .on_hover_text("Save settings to store it in your OS credential store.");
+                }
+                if ui.add(theme::primary("Apply source")).clicked() {
+                    self.apply_source();
                 }
             });
+            if busy {
+                ui.weak("Disconnect all serial devices to change the telemetry source.");
+            }
+            if loading {
+                ui.weak("Loading passphrase from the OS credential store…");
+            }
+        });
+        ui.add_space(10.);
+        theme::section(ui, "Properties");
+        let frame = self.frames.borrow().clone();
+        let (changed, filtered) = ui
+            .horizontal(|ui| {
+                let width = (ui.available_width() - 92.).clamp(135., 340.);
+                let filter = ui
+                    .add(theme::field(&mut self.search, width).hint_text("Filter property paths"));
+                let filtered: Vec<_> = frame
+                    .fields
+                    .iter()
+                    .filter(|(key, _)| key.contains(self.search.trim()))
+                    .collect();
+                ui.weak(format!("{} fields", filtered.len()));
+                (filter.changed(), filtered)
+            })
+            .inner;
+        if filtered.is_empty() {
+            theme::card(ui, |ui| {
+                ui.label(if frame.fields.is_empty() {
+                    "Waiting for telemetry."
+                } else {
+                    "No matching properties."
+                })
+            });
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 0.;
+        theme::table_header(ui, ["Property path", "Type", "Value"]);
+        let mut scroll = theme::list_scroll().id_salt("properties list");
+        if changed {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show_rows(ui, theme::ROW_HEIGHT, filtered.len(), |ui, range| {
+            for index in range {
+                let (key, prop) = filtered[index];
+                theme::table_row(
+                    ui,
+                    Some(index),
+                    [
+                        RichText::new(key.as_str()).monospace().color(theme::ACCENT),
+                        RichText::new(prop.kind).color(theme::MUTED),
+                        RichText::new(prop.value.to_string()).monospace(),
+                    ],
+                    Some(key.to_string()),
+                );
+            }
+        });
     }
     fn select_device(&mut self, ui: &mut egui::Ui) {
         if let Some(device) = self.devices.get(self.selected) {
@@ -277,9 +375,8 @@ impl App {
         }
     }
     fn serial_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Serial devices");
-        self.select_device(ui);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            self.select_device(ui);
             if ui.button("Add device").clicked() {
                 let config = Device {
                     name: format!("Device {}", self.next_id),
@@ -303,7 +400,7 @@ impl App {
         let Some(panel) = self.devices.get_mut(self.selected) else {
             return;
         };
-        ui.separator();
+        ui.add_space(7.);
         let action = ui
             .push_id(panel.id, |ui| {
                 panel.show(ui, &self.frames, &self.ports, self.scan.is_some())
@@ -327,7 +424,6 @@ impl App {
         }
     }
     fn diagnostics(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Diagnostics");
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.device_diagnostics, true, "Device traffic");
             ui.selectable_value(&mut self.device_diagnostics, false, "Application events");
@@ -347,32 +443,208 @@ impl App {
         } else {
             self.monitor.recent()
         };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for entry in entries {
-                ui.monospace(entry);
-            }
+        if entries.is_empty() {
+            theme::card(ui, |ui| ui.label("No events to show."));
+            return;
+        }
+        theme::card(ui, |ui| {
+            theme::list_scroll().show(ui, |ui| {
+                for (index, entry) in entries.iter().enumerate() {
+                    let fill = if index.is_multiple_of(2) {
+                        theme::FIELD
+                    } else {
+                        theme::SURFACE
+                    };
+                    egui::Frame::new()
+                        .fill(fill)
+                        .corner_radius(5)
+                        .inner_margin(9)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(entry).monospace()).wrap());
+                        });
+                }
+            });
         });
     }
     fn save(&mut self) {
-        let result = (|| {
-            let address = self
-                .address
-                .parse()
-                .map_err(|_| "Invalid game address".to_owned())?;
-            let path = self
-                .path
-                .as_ref()
-                .ok_or("Configuration directory unavailable")?;
-            let config = Config {
-                address,
-                source: self.source,
-                devices: self.devices.iter().map(|p| p.config.clone()).collect(),
-                ..Config::default()
-            };
-            config.save(path).map_err(|e| e.to_string())?;
-            Ok::<_, String>(format!("Saved {}", path.display()))
-        })();
-        self.notice = result.unwrap_or_else(|e| e);
+        let Ok(address) = self.address.parse() else {
+            self.notice = "Invalid game address.".into();
+            return;
+        };
+        let Some(path) = self.path.clone() else {
+            self.notice = "Configuration directory unavailable.".into();
+            return;
+        };
+        let config = Config {
+            address,
+            source: self.source,
+            remember_passphrase: self.remember_passphrase,
+            devices: self.devices.iter().map(|p| p.config.clone()).collect(),
+            ..Config::default()
+        };
+        let change = if self.remember_passphrase && (!self.remembered || self.passphrase_changed) {
+            credentials::Change::Store(self.secret.clone())
+        } else if !self.remember_passphrase && self.remembered {
+            credentials::Change::Forget
+        } else {
+            credentials::Change::Keep
+        };
+        let (tx, rx) = oneshot::channel();
+        self.saving = Some(rx);
+        self.notice.clear();
+        tokio::task::spawn_blocking(move || {
+            let result = credentials::save(&path, &config, change)
+                .map(|()| {
+                    (
+                        config.remember_passphrase,
+                        format!("Saved {}", path.display()),
+                    )
+                })
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(result);
+        });
+    }
+
+    fn poll_settings(&mut self) {
+        if let Some(load) = &mut self.credential_load {
+            match load.try_recv() {
+                Ok(Ok(Some(secret))) => self.secret = secret,
+                Ok(Ok(None)) => self.notice = "No saved passphrase for this game address.".into(),
+                Ok(Err(error)) => self.notice = error,
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    self.notice = "Could not load the saved passphrase.".into();
+                }
+                Err(oneshot::error::TryRecvError::Empty) => return,
+            }
+            self.credential_load = None;
+        }
+        if let Some(save) = &mut self.saving {
+            match save.try_recv() {
+                Ok(Ok((remembered, notice))) => {
+                    self.remembered = remembered;
+                    self.passphrase_changed = false;
+                    self.notice = notice;
+                }
+                Ok(Err(error)) => self.notice = error,
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    self.notice = "Could not save settings.".into();
+                }
+                Err(oneshot::error::TryRecvError::Empty) => return,
+            }
+            self.saving = None;
+        }
+    }
+
+    fn sidebar(&mut self, ctx: &egui::Context) {
+        let width = if ctx.content_rect().width() < 730. {
+            142.
+        } else {
+            188.
+        };
+        egui::SidePanel::left("navigation")
+            .resizable(false)
+            .exact_width(width)
+            .frame(egui::Frame::new().fill(theme::SIDEBAR).inner_margin(14))
+            .show_separator_line(true)
+            .show(ctx, |ui| {
+                ui.add_space(4.);
+                ui.label(
+                    RichText::new("SCTA")
+                        .size(28.)
+                        .strong()
+                        .color(theme::ACCENT),
+                );
+                ui.label(
+                    RichText::new("Star Citizen Telemetry")
+                        .size(12.)
+                        .color(theme::MUTED),
+                );
+                ui.add_space(17.);
+                for (tab, title) in [
+                    (Tab::Telemetry, "Telemetry"),
+                    (Tab::Actions, "Actions"),
+                    (Tab::Serial, "Serial devices"),
+                    (Tab::Diagnostics, "Diagnostics"),
+                ] {
+                    let selected = self.tab == tab;
+                    let button = egui::Button::new(RichText::new(title).color(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::TEXT
+                    }))
+                    .selected(selected)
+                    .frame_when_inactive(selected)
+                    .min_size(egui::vec2(ui.available_width(), 38.));
+                    if ui.add(button).clicked() {
+                        self.tab = tab;
+                    }
+                }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    let label = if self.saving.is_some() {
+                        "Saving…"
+                    } else {
+                        "Save settings"
+                    };
+                    if ui
+                        .add_enabled(
+                            self.saving.is_none() && self.credential_load.is_none(),
+                            theme::primary(label).min_size(egui::vec2(ui.available_width(), 36.)),
+                        )
+                        .clicked()
+                    {
+                        self.save();
+                    }
+                });
+            });
+    }
+
+    fn status_bar(&self, ctx: &egui::Context) {
+        let frame = self.frames.borrow().clone();
+        egui::TopBottomPanel::top("connection status")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::SURFACE)
+                    .inner_margin(egui::Margin::symmetric(18, 9)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    egui::Frame::new()
+                        .fill(theme::ACCENT_SURFACE)
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(9, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(match self.active_source {
+                                    Source::Simulated => "Simulator",
+                                    Source::Live => "Live game",
+                                })
+                                .strong()
+                                .color(theme::ACCENT),
+                            );
+                        });
+                    let (status, color) = match &frame.state {
+                        State::Connecting => ("Connecting", theme::ACCENT),
+                        State::Disconnected(_) => ("Disconnected", theme::MUTED),
+                        State::Streaming if frame.fresh() => ("Receiving", theme::SUCCESS),
+                        State::Streaming => ("Stale", theme::ACCENT),
+                    };
+                    ui.label(RichText::new(status).color(color));
+                    if let State::Disconnected(reason) = &frame.state {
+                        ui.weak(reason);
+                    }
+                    if let Some(hz) = frame.hz {
+                        ui.weak(format!("{hz:.1} Hz input"));
+                    }
+                    if let Some(at) = frame.received {
+                        ui.weak(format!("{} ms since update", at.elapsed().as_millis()));
+                    }
+                });
+                if !self.notice.is_empty() {
+                    ui.separator();
+                    ui.label(&self.notice);
+                }
+            });
     }
 }
 impl eframe::App for App {
@@ -390,52 +662,23 @@ impl eframe::App for App {
                 Err(oneshot::error::TryRecvError::Empty) => {}
             }
         }
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(match self.active_source {
-                    Source::Simulated => "SIMULATED",
-                    Source::Live => "LIVE GAME",
-                });
-                let frame = self.frames.borrow().clone();
-                let status = match &frame.state {
-                    State::Connecting => "Connecting".into(),
-                    State::Disconnected(e) => format!("Disconnected · {e}"),
-                    State::Streaming if frame.fresh() => "Receiving".into(),
-                    State::Streaming => "Stale".into(),
-                };
-                ui.label(status);
-                if let Some(hz) = frame.hz {
-                    ui.label(format!("{hz:.1} Hz input"));
-                }
-                if let Some(at) = frame.received {
-                    ui.label(format!("{} ms since update", at.elapsed().as_millis()));
+        self.poll_settings();
+        self.sidebar(ctx);
+        self.status_bar(ctx);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BACKGROUND).inner_margin(18))
+            .show(ctx, |ui| {
+                ui.heading(self.tab.title());
+                ui.add_space(6.);
+                match self.tab {
+                    Tab::Telemetry => self.source_panel(ui),
+                    Tab::Actions => self.actions_panel(ui),
+                    Tab::Serial => {
+                        theme::list_scroll().show(ui, |ui| self.serial_panel(ui));
+                    }
+                    Tab::Diagnostics => self.diagnostics(ui),
                 }
             });
-            ui.horizontal(|ui| {
-                for (tab, title) in [
-                    (Tab::Telemetry, "Telemetry"),
-                    (Tab::Actions, "Actions"),
-                    (Tab::Serial, "Serial devices"),
-                    (Tab::Diagnostics, "Diagnostics"),
-                ] {
-                    ui.selectable_value(&mut self.tab, tab, title);
-                }
-                if ui.button("Save settings").clicked() {
-                    self.save();
-                }
-            });
-            if !self.notice.is_empty() {
-                ui.label(RichText::new(&self.notice).italics());
-            }
-        });
-        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::Telemetry => self.source_panel(ui),
-            Tab::Actions => self.actions_panel(ui),
-            Tab::Serial => {
-                egui::ScrollArea::vertical().show(ui, |ui| self.serial_panel(ui));
-            }
-            Tab::Diagnostics => self.diagnostics(ui),
-        });
         if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
