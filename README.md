@@ -2,6 +2,14 @@
 
 SCTA v0.3.0 is a standalone Rust desktop application that sends Star Citizen telemetry to cockpit instruments and displays diagnostic replies from each serial device. One game connection feeds all connected instruments. On first launch SCTA starts in simulator mode with serial output disconnected.
 
+## Install or uninstall on Windows
+
+Get `SCTA-Setup-windows-x64.exe` from the [downloads page](https://scta.jsharplin.online/#download). Setup installs SCTA for your Windows account without administrator rights and adds a Start menu shortcut. You can also select a desktop shortcut during setup.
+
+To upgrade, choose **Exit SCTA** from the tray menu if SCTA is running, then run the new installer. To uninstall, exit SCTA and remove **Star Citizen Telemetry Agent** under **Settings → Apps → Installed apps**. Uninstall keeps your settings and saved passphrase unless you choose to remove them. Installed and portable copies share this data for your Windows account.
+
+The portable ZIP is also available. Extract it before opening `scta-desktop.exe`.
+
 ## Try the simulator
 
 1. Start `scta-desktop.exe` on Windows x64, or run `cargo run --locked -p scta-desktop` from a source checkout with stable Rust.
