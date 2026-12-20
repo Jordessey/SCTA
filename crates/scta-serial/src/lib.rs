@@ -14,12 +14,12 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncWrite, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::{oneshot, watch},
     task::JoinHandle,
     time::{self, MissedTickBehavior},
 };
-use tokio_serial::SerialPortBuilderExt;
+use tokio_serial::{SerialPort, SerialPortBuilderExt, SerialStream};
 
 pub fn ports() -> Result<Vec<String>> {
     let mut ports: Vec<_> = tokio_serial::available_ports()?
@@ -66,6 +66,7 @@ impl AsyncWrite for Recorder {
 #[derive(Debug, Clone, Default)]
 pub struct Stats {
     pub connected: bool,
+    pub retry_in: Option<Duration>,
     pub messages: u64,
     pub bytes: u64,
     pub error: Option<String>,
@@ -84,36 +85,19 @@ impl Worker {
         recorder: Recorder,
     ) -> Result<Self> {
         device.validate()?;
-        let template = Template::parse(&device.template)?;
         let (stats_tx, stats) = watch::channel(Stats::default());
-        let (stop, mut stopped) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            let run = async {
-                let output: Box<dyn AsyncWrite + Send + Unpin> = if device.port == MOCK_PORT {
-                    Box::new(recorder)
-                } else {
-                    let port = device.port.clone();
-                    let baud = device.baud_rate;
-                    let stream = tokio::task::spawn_blocking(move || {
-                        tokio_serial::new(port, baud).open_native_async()
-                    })
-                    .await??;
-                    Box::new(stream)
-                };
-                stats_tx.send_modify(|s| s.connected = true);
-                monitor.push(format!("Connected to {}", device.port));
-                transmit(output, &device, template, frames, &stats_tx, &monitor).await
-            };
-            let error = tokio::select! {biased; _=&mut stopped=>None, result=run=>result.err().map(|e|format!("{e:#}"))};
-            if let Some(msg) = &error {
-                monitor.push(format!("Serial error: {msg}"));
-            }
-            monitor.push(format!("Disconnected from {}", device.port));
-            stats_tx.send_modify(|s| {
-                s.connected = false;
-                s.error = error;
-            });
-        });
+        let session = Session {
+            after_open: Template::parse(&device.after_open).context("After port opens")?,
+            periodic: Template::parse(&device.template).context("Periodic message")?,
+            before_close: Template::parse(&device.before_close)
+                .context("Before SCTA disconnects")?,
+            device,
+            frames,
+            monitor,
+            stats: stats_tx,
+        };
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(session.run(recorder, stopped));
         Ok(Self {
             stop: Some(stop),
             task,
@@ -134,53 +118,216 @@ impl Worker {
     }
 }
 
-async fn transmit(
-    mut output: impl AsyncWrite + Unpin,
-    device: &Device,
-    template: Template,
-    frames: Receiver,
-    stats: &watch::Sender<Stats>,
-    monitor: &Monitor,
-) -> Result<()> {
-    let mut ticks = time::interval(Duration::from_secs_f64(
-        1.0 / f64::from(device.frequency_hz),
-    ));
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut previous_error = None;
-    loop {
-        ticks.tick().await;
-        let snapshot = frames.borrow().clone();
-        let result = template.render(&snapshot);
-        match result {
-            Ok(message) => {
-                previous_error = None;
-                if message.is_empty() {
-                    continue;
-                }
-                time::timeout(Duration::from_secs(2), output.write_all(message.as_bytes()))
-                    .await
-                    .context("Serial write timed out")??;
-                stats.send_modify(|s| {
-                    s.messages += 1;
-                    s.bytes += message.len() as u64;
-                });
-                monitor.push(format!(
-                    "TX {}: {}",
-                    device.name,
-                    message
-                        .chars()
-                        .take(256)
-                        .flat_map(char::escape_default)
-                        .collect::<String>()
-                ));
+enum Output {
+    Native(SerialStream),
+    Mock(Recorder),
+}
+
+impl Output {
+    async fn open(device: &Device, recorder: &Recorder) -> Result<Self> {
+        if device.port == MOCK_PORT {
+            return Ok(Self::Mock(recorder.clone()));
+        }
+        let port = device.port.clone();
+        let baud = device.baud_rate;
+        let stream =
+            tokio::task::spawn_blocking(move || tokio_serial::new(port, baud).open_native_async())
+                .await??;
+        Ok(Self::Native(stream))
+    }
+
+    fn writer(&mut self) -> &mut (dyn AsyncWrite + Send + Unpin) {
+        match self {
+            Self::Native(stream) => stream,
+            Self::Mock(recorder) => recorder,
+        }
+    }
+
+    // Keep an asynchronous read pending to notice unplug even when no template can render.
+    async fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Native(stream) => stream.read(buffer).await,
+            Self::Mock(_) => std::future::pending().await,
+        }
+    }
+
+    async fn drain(&mut self) -> Result<()> {
+        if let Self::Native(stream) = self {
+            // Wait for the current OS write and outgoing driver queue without blocking
+            // the runtime in a synchronous tcdrain/FlushFileBuffers call.
+            stream.writable().await?;
+            while stream.bytes_to_write()? > 0 {
+                time::sleep(Duration::from_millis(10)).await;
             }
-            Err(e) => {
-                let text = e.to_string();
-                if previous_error.as_ref() != Some(&text) {
-                    monitor.push(format!("Skipped {}: {text}", device.name));
-                    previous_error = Some(text);
+        }
+        Ok(())
+    }
+}
+
+const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const MAX_RETRY: Duration = Duration::from_secs(30);
+
+struct Session {
+    device: Device,
+    frames: Receiver,
+    monitor: Monitor,
+    stats: watch::Sender<Stats>,
+    after_open: Template,
+    periodic: Template,
+    before_close: Template,
+}
+
+impl Session {
+    async fn run(self, recorder: Recorder, mut stop: oneshot::Receiver<()>) {
+        let mut delay = FIRST_RETRY;
+        loop {
+            self.stats.send_modify(|s| s.retry_in = None);
+            let opened = tokio::select! {
+                biased;
+                _ = &mut stop => break,
+                result = Output::open(&self.device, &recorder) => result,
+            };
+            let error = match opened {
+                Ok(mut output) => {
+                    self.stats.send_modify(|s| {
+                        s.connected = true;
+                        s.error = None;
+                    });
+                    self.monitor
+                        .push(format!("Connected to {}", self.device.port));
+                    delay = FIRST_RETRY;
+                    match self.connected(&mut output, &mut stop).await {
+                        Ok(()) => {
+                            if let Err(error) = self.goodbye(&mut output).await {
+                                self.report_error(&error);
+                            }
+                            break;
+                        }
+                        Err(error) => error,
+                    }
+                }
+                Err(error) => error,
+            };
+            self.report_error(&error);
+            if !self.device.auto_reconnect {
+                break;
+            }
+            self.stats.send_modify(|s| s.retry_in = Some(delay));
+            self.monitor.push(format!(
+                "Retrying {} in {} s",
+                self.device.port,
+                delay.as_secs()
+            ));
+            tokio::select! {
+                biased;
+                _ = &mut stop => break,
+                _ = time::sleep(delay) => {}
+            }
+            delay = (delay * 2).min(MAX_RETRY);
+        }
+        self.stats.send_modify(|s| {
+            s.connected = false;
+            s.retry_in = None;
+        });
+        self.monitor
+            .push(format!("Disconnected from {}", self.device.port));
+    }
+
+    fn report_error(&self, error: &anyhow::Error) {
+        self.monitor
+            .push(format!("Serial error on {}: {error:#}", self.device.port));
+        self.stats.send_modify(|s| {
+            s.connected = false;
+            s.error = Some(format!("{error:#}"));
+        });
+    }
+
+    async fn connected(&self, output: &mut Output, stop: &mut oneshot::Receiver<()>) -> Result<()> {
+        if self.device.open_delay_ms > 0 {
+            tokio::select! {
+                biased;
+                _ = &mut *stop => return Ok(()),
+                _ = time::sleep(Duration::from_millis(self.device.open_delay_ms.into())) => {}
+            }
+        }
+        self.send_block(output, &self.after_open, "after open")
+            .await?;
+        let mut ticks = time::interval(Duration::from_secs_f64(
+            1.0 / f64::from(self.device.frequency_hz),
+        ));
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut last_error = None;
+        let mut buffer = [0; 512];
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut *stop => return Ok(()),
+                _ = ticks.tick() => {
+                    let frame = self.frames.borrow().clone();
+                    match self.periodic.render(&frame) {
+                        Ok(text) => {
+                            last_error = None;
+                            self.write(output, &text, "periodic").await?;
+                        }
+                        Err(error) => {
+                            let message = error.to_string();
+                            if last_error.as_ref() != Some(&message) {
+                                self.monitor.push(format!("Skipped {}: {message}", self.device.name));
+                                last_error = Some(message);
+                            }
+                        }
+                    }
+                }
+                result = output.read(&mut buffer) => {
+                    anyhow::ensure!(result.context("Serial read failed")? != 0, "Serial port closed");
                 }
             }
         }
+    }
+
+    async fn goodbye(&self, output: &mut Output) -> Result<()> {
+        self.send_block(output, &self.before_close, "before close")
+            .await?;
+        time::timeout(IO_TIMEOUT, output.drain())
+            .await
+            .context("Serial drain timed out")?
+    }
+
+    async fn send_block(
+        &self,
+        output: &mut Output,
+        template: &Template,
+        label: &str,
+    ) -> Result<()> {
+        let frame = self.frames.borrow().clone();
+        match template.render(&frame) {
+            Ok(text) => self.write(output, &text, label).await,
+            Err(error) => {
+                self.monitor.push(format!("Skipped {label}: {error}"));
+                Ok(())
+            }
+        }
+    }
+
+    async fn write(&self, output: &mut Output, text: &str, label: &str) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        time::timeout(IO_TIMEOUT, output.writer().write_all(text.as_bytes()))
+            .await
+            .context("Serial write timed out")??;
+        self.stats.send_modify(|s| {
+            s.messages += 1;
+            s.bytes += text.len() as u64;
+        });
+        let preview: String = text
+            .chars()
+            .take(256)
+            .flat_map(char::escape_default)
+            .collect();
+        self.monitor
+            .push(format!("TX {} ({label}): {preview}", self.device.name));
+        Ok(())
     }
 }

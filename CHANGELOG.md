@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Retry failed serial connections on the configured port with cancellable backoff.
+- Send optional opening and graceful closing message blocks. A per-device delay accommodates boards that reset when their port opens.
+- Preserve existing serial templates and port settings when loading v0.1 configuration files.
+
 ## 0.1.0
 
 - Added a Rust 2024 workspace with shared snapshots, template evaluation, telemetry sources, serial output and an egui desktop app.

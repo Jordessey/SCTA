@@ -123,3 +123,124 @@ async fn unavailable_port_reports_failure_and_allows_a_new_connection() {
     recovered.close().await;
     assert_eq!(recorder.messages()[0], b"ping");
 }
+
+#[tokio::test(start_paused = true)]
+async fn lifecycle_blocks_are_ordered_and_sent_only_once() {
+    let (_tx, frames) = store();
+    let recorder = Recorder::default();
+    let device = Device {
+        after_open: r"HELLO\nSYNC\r\n".into(),
+        before_close: r"RESET\n".into(),
+        template: "DATA".into(),
+        open_delay_ms: 1200,
+        ..Device::default()
+    };
+    let mut worker = Worker::connect(device, frames, Monitor::default(), recorder.clone()).unwrap();
+    worker.stats.wait_for(|s| s.connected).await.unwrap();
+    time::advance(Duration::from_millis(1100)).await;
+    yield_now().await;
+    assert!(recorder.messages().is_empty());
+    worker.stats.wait_for(|s| s.messages >= 3).await.unwrap();
+    worker.request_stop();
+    worker.close().await;
+    let messages = recorder.messages();
+    assert_eq!(messages.first().unwrap(), b"HELLO\nSYNC\r\n");
+    assert!(messages[1..messages.len() - 1].iter().all(|m| m == b"DATA"));
+    assert_eq!(messages.last().unwrap(), b"RESET\n");
+}
+
+#[tokio::test]
+async fn retries_can_be_cancelled_or_disabled() {
+    for auto_reconnect in [true, false] {
+        let (_tx, frames) = store();
+        let device = Device {
+            port: "nonexistent/scta-test-port".into(),
+            auto_reconnect,
+            before_close: "RESET".into(),
+            ..Device::default()
+        };
+        let mut worker =
+            Worker::connect(device, frames, Monitor::default(), Recorder::default()).unwrap();
+        let mut stats = worker.stats.clone();
+        time::timeout(
+            Duration::from_secs(5),
+            stats.wait_for(|s| s.error.is_some() && s.retry_in.is_some() == auto_reconnect),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        if auto_reconnect {
+            worker.request_stop();
+        } else {
+            time::timeout(Duration::from_secs(1), async {
+                while stats.changed().await.is_ok() {}
+            })
+            .await
+            .unwrap();
+        }
+        time::timeout(Duration::from_millis(500), worker.close())
+            .await
+            .unwrap();
+        assert_eq!(stats.borrow().messages, 0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unplug_while_idle_then_reopen_the_same_path() {
+    use std::{fs, os::unix::fs::symlink};
+    use tokio::io::AsyncReadExt;
+    use tokio_serial::{SerialPort, SerialStream};
+    let dir = tempfile::tempdir().unwrap();
+    let port = dir.path().join("uno");
+    let (mut first, slave) = SerialStream::pair().unwrap();
+    symlink(slave.name().unwrap(), &port).unwrap();
+    drop(slave);
+    let (tx, frames) = store();
+    let device = Device {
+        port: port.to_str().unwrap().into(),
+        template: r"SPEED={speed}\n".into(),
+        frequency_hz: 1,
+        after_open: r"INIT\n".into(),
+        before_close: r"RESET\n".into(),
+        ..Device::default()
+    };
+    let worker = Worker::connect(device, frames, Monitor::default(), Recorder::default()).unwrap();
+    let mut stats = worker.stats.clone();
+    time::timeout(Duration::from_secs(8), async {
+        let mut init = [0; 5];
+        stats.wait_for(|s| s.connected).await.unwrap();
+        first.read_exact(&mut init).await.unwrap();
+        assert_eq!(&init, b"INIT\n");
+        fs::remove_file(&port).unwrap();
+        drop(first);
+        stats.wait_for(|s| s.retry_in.is_some()).await.unwrap();
+        assert_eq!(stats.borrow().messages, 1);
+        let (mut second, slave) = SerialStream::pair().unwrap();
+        symlink(slave.name().unwrap(), &port).unwrap();
+        drop(slave);
+        stats.wait_for(|s| s.connected).await.unwrap();
+        second.read_exact(&mut init).await.unwrap();
+        assert_eq!(&init, b"INIT\n");
+        let mut frame = scta_core::Snapshot::status(scta_core::State::Streaming);
+        frame.received = Some(std::time::Instant::now());
+        frame.fields.insert(
+            "speed".into(),
+            scta_core::Property {
+                kind: "uint64",
+                value: scta_core::Value::Unsigned(42),
+            },
+        );
+        tx.send_replace(frame.into());
+        let mut data = [0; 9];
+        second.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"SPEED=42\n");
+        worker.close().await;
+        let mut reset = [0; 6];
+        second.read_exact(&mut reset).await.unwrap();
+        assert_eq!(&reset, b"RESET\n");
+        assert_eq!(stats.borrow().messages, 4);
+    })
+    .await
+    .unwrap();
+}

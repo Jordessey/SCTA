@@ -22,13 +22,29 @@ pub struct Device {
     pub baud_rate: u32,
     pub frequency_hz: u32,
     pub template: String,
+    #[serde(default = "reconnect_enabled")]
+    pub auto_reconnect: bool,
+    #[serde(default)]
+    pub open_delay_ms: u32,
+    #[serde(default)]
+    pub after_open: String,
+    #[serde(default)]
+    pub before_close: String,
 }
 
 pub const MOCK_PORT: &str = "mock://recorder";
 
+fn reconnect_enabled() -> bool {
+    true
+}
+
 impl Default for Device {
     fn default() -> Self {
         Self {
+            auto_reconnect: reconnect_enabled(),
+            open_delay_ms: 0,
+            after_open: String::new(),
+            before_close: String::new(),
             name: "Instrument panel".into(),
             port: MOCK_PORT.into(),
             baud_rate: 115200,
@@ -47,6 +63,11 @@ impl Device {
             "Frequency must be 1–60 Hz"
         );
         ensure!(self.template.len() <= 4096, "Template exceeds 4096 bytes");
+        ensure!(self.open_delay_ms <= 30000, "Open delay exceeds 30 seconds");
+        ensure!(
+            self.after_open.len() <= 4096 && self.before_close.len() <= 4096,
+            "Lifecycle block exceeds 4096 bytes"
+        );
         Ok(())
     }
 }
@@ -115,12 +136,25 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn old_device_settings_keep_the_protocol_and_enable_recovery() {
+        let old = r#"{"name":"Hull C","port":"COM7","baudRate":9600,"frequencyHz":10,"template":"SPEED={speed}"}"#;
+        let device: Device = serde_json::from_str(old).unwrap();
+        assert!(device.auto_reconnect);
+        assert!(device.after_open.is_empty() && device.before_close.is_empty());
+        assert_eq!(device.open_delay_ms, 0);
+        assert_eq!(device.port, "COM7");
+    }
+    #[test]
     fn round_trip_atomic_replace_and_corruption() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let mut config = Config::load(&path).unwrap();
         config.save(&path).unwrap();
         config.devices[0].frequency_hz = 59;
+        config.devices[0].auto_reconnect = false;
+        config.devices[0].open_delay_ms = 1500;
+        config.devices[0].after_open = "HELLO".into();
+        config.devices[0].before_close = "RESET".into();
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
         config.schema_version = 2;
