@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Add, configure, connect and remove serial devices independently. Each instrument uses the same telemetry source and keeps its own settings across launches.
+- Show incoming diagnostic lines and RX byte counts per device. A received-only history keeps replies visible during continuous telemetry output.
+- Keep active and retrying sessions from competing for the same physical port.
+
 ## 0.2.0
 
 - Retry failed serial connections on the configured port with cancellable backoff.

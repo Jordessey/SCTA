@@ -1,12 +1,13 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
-use eframe::egui::{self, Color32, RichText};
+mod device;
+use device::{DeviceAction, DevicePanel};
+use eframe::egui::{self, RichText};
 use scta_core::{
     Monitor, Receiver, Snapshot, State,
-    config::{Config, MOCK_PORT, Source},
+    config::{Config, Device, MOCK_PORT, Source},
     store,
 };
-use scta_expressions::Template;
-use scta_serial::{Recorder, Worker};
+
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use tokio::{runtime::Builder, sync::oneshot, task::JoinHandle};
 
@@ -40,7 +41,7 @@ enum Tab {
     Diagnostics,
 }
 struct App {
-    config: Config,
+    source: Source,
     path: Option<PathBuf>,
     address: String,
     secret: String,
@@ -48,8 +49,11 @@ struct App {
     frames: Receiver,
     source_task: Option<JoinHandle<()>>,
     monitor: Monitor,
-    worker: Option<Worker>,
-    compiled: Result<Template, String>,
+    devices: Vec<DevicePanel>,
+    selected: usize,
+    next_id: usize,
+    device_diagnostics: bool,
+    rx_only: bool,
     ports: Vec<String>,
     scan: Option<oneshot::Receiver<Result<Vec<String>, String>>>,
     tab: Tab,
@@ -72,7 +76,12 @@ impl App {
                 Config::default()
             }
         };
-        let compiled = Template::parse(&config.devices[0].template).map_err(|e| e.to_string());
+        let devices: Vec<_> = config
+            .devices
+            .into_iter()
+            .enumerate()
+            .map(|(i, d)| DevicePanel::new(i + 1, d))
+            .collect();
         let (tx, frames) = store();
         let active_source = config.source;
         let task = match active_source {
@@ -89,15 +98,18 @@ impl App {
         };
         let mut app = Self {
             address: config.address.to_string(),
-            config,
+            source: config.source,
             path,
             secret: String::new(),
             active_source,
             frames,
             source_task: task,
             monitor,
-            worker: None,
-            compiled,
+            next_id: devices.len() + 1,
+            devices,
+            selected: 0,
+            device_diagnostics: true,
+            rx_only: false,
             ports: vec![],
             scan: None,
             tab: Tab::Telemetry,
@@ -124,8 +136,8 @@ impl App {
         }
         let (tx, rx) = store();
         self.frames = rx;
-        self.config.address = address;
-        self.active_source = self.config.source;
+
+        self.active_source = self.source;
         self.source_task = Some(match self.active_source {
             Source::Live => tokio::spawn(scta_telemetry::live(
                 address,
@@ -139,13 +151,13 @@ impl App {
     }
     fn source_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Telemetry source");
-        let busy = self.worker.as_ref().is_some_and(|w| !w.finished());
+        let busy = self.devices.iter().any(DevicePanel::busy);
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.config.source, Source::Simulated, "Simulator");
-                ui.selectable_value(&mut self.config.source, Source::Live, "Live game");
+                ui.selectable_value(&mut self.source, Source::Simulated, "Simulator");
+                ui.selectable_value(&mut self.source, Source::Live, "Live game");
             });
-            if self.config.source == Source::Live {
+            if self.source == Source::Live {
                 egui::Grid::new("endpoint").show(ui, |ui| {
                     ui.label("Game address");
                     ui.text_edit_singleline(&mut self.address);
@@ -161,7 +173,7 @@ impl App {
             }
         });
         if busy {
-            ui.small("Disconnect serial output to change the telemetry source.");
+            ui.small("Disconnect all serial devices to change the telemetry source.");
         }
         ui.separator();
         ui.heading("Properties");
@@ -193,155 +205,93 @@ impl App {
                 }
             });
     }
-    fn serial_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Serial output");
-        let busy = self.worker.as_ref().is_some_and(|w| !w.finished());
-        ui.add_enabled_ui(!busy, |ui| {
-            let device = &mut self.config.devices[0];
-            egui::Grid::new("device").spacing([18., 7.]).show(ui, |ui| {
-                ui.label("Device name");
-                ui.text_edit_singleline(&mut device.name);
-                ui.end_row();
-                ui.label("Port");
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut device.port);
-                    egui::ComboBox::from_id_salt("ports")
-                        .selected_text("Select port")
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut device.port,
-                                MOCK_PORT.to_owned(),
-                                "Mock recorder",
-                            );
-                            for p in &self.ports {
-                                ui.selectable_value(&mut device.port, p.clone(), p);
-                            }
-                        });
+    fn select_device(&mut self, ui: &mut egui::Ui) {
+        if let Some(device) = self.devices.get(self.selected) {
+            egui::ComboBox::from_id_salt("selected device")
+                .selected_text(device.label())
+                .show_ui(ui, |ui| {
+                    for (index, panel) in self.devices.iter().enumerate() {
+                        ui.selectable_value(&mut self.selected, index, panel.label());
+                    }
                 });
-                ui.end_row();
-                ui.label("Baud rate");
-                ui.add(egui::DragValue::new(&mut device.baud_rate).range(1..=u32::MAX));
-                ui.end_row();
-                ui.label("After opening, wait");
-                ui.add(egui::DragValue::new(&mut device.open_delay_ms).range(0..=30000).suffix(" ms"))
-                    .on_hover_text("Allows a board that resets on serial open to finish booting.");
-                ui.end_row();
-                ui.label("Transmission rate");
-                ui.add(
-                    egui::DragValue::new(&mut device.frequency_hz)
-                        .range(1..=60)
-                        .suffix(" Hz"),
-                );
-                ui.end_row();
-            });
-            ui.checkbox(&mut device.auto_reconnect, "Automatically reconnect to this port");
-            egui::CollapsingHeader::new("Connection messages").show(ui, |ui| {
-                for (label, block) in [
-                    ("After port opens", &mut device.after_open),
-                    ("Before SCTA disconnects", &mut device.before_close),
-                ] {
-                    ui.label(label);
-                    ui.add(egui::TextEdit::multiline(block).code_editor().desired_rows(2).desired_width(f32::INFINITY));
-                }
-                ui.small("Each optional block is sent once. Include any line endings your device expects.");
-            });
+        }
+    }
+    fn serial_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Serial devices");
+        self.select_device(ui);
+        ui.horizontal(|ui| {
+            if ui.button("Add device").clicked() {
+                let config = Device {
+                    name: format!("Device {}", self.next_id),
+                    ..Device::default()
+                };
+                self.devices.push(DevicePanel::new(self.next_id, config));
+                self.next_id += 1;
+                self.selected = self.devices.len() - 1;
+            }
             if ui
-                .add_enabled(self.scan.is_none(), egui::Button::new("Refresh ports"))
+                .add_enabled(
+                    self.devices.get(self.selected).is_some_and(|p| !p.busy()),
+                    egui::Button::new("Remove device"),
+                )
                 .clicked()
             {
-                self.scan_ports();
-            }
-            ui.separator();
-            ui.label("Message template");
-            let template = &mut self.config.devices[0].template;
-            if ui
-                .add(
-                    egui::TextEdit::multiline(template)
-                        .code_editor()
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(2),
-                )
-                .changed()
-            {
-                self.compiled = Template::parse(template).map_err(|e| e.to_string());
+                self.devices.remove(self.selected);
+                self.selected = self.selected.min(self.devices.len().saturating_sub(1));
             }
         });
-        ui.label("Preview");
-        let preview = self
-            .compiled
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|t| t.render(&self.frames.borrow()).map_err(|e| e.to_string()));
-        match preview {
-            Ok(text) => {
-                ui.monospace(text.escape_default().take(320).collect::<String>());
-                ui.monospace(
-                    text.bytes()
-                        .take(96)
-                        .map(|b| format!("{b:02X}"))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                );
-                ui.small(format!(
-                    "{} bytes per message · {} bytes/s at the configured rate",
-                    text.len(),
-                    text.len() * self.config.devices[0].frequency_hz as usize
-                ));
-            }
-            Err(e) => {
-                ui.colored_label(Color32::LIGHT_RED, e);
-            }
-        }
+        let Some(panel) = self.devices.get_mut(self.selected) else {
+            return;
+        };
         ui.separator();
-        if busy {
-            if ui.button("Disconnect serial").clicked()
-                && let Some(w) = self.worker.as_mut()
-            {
-                w.request_stop();
-            }
-        } else if ui
-            .add_enabled(self.compiled.is_ok(), egui::Button::new("Connect serial"))
-            .clicked()
-        {
-            match Worker::connect(
-                self.config.devices[0].clone(),
-                self.frames.clone(),
-                self.monitor.clone(),
-                Recorder::default(),
-            ) {
-                Ok(w) => self.worker = Some(w),
-                Err(e) => self.notice = format!("{e:#}"),
-            }
-        }
-        if let Some(w) = &self.worker {
-            let s = w.stats.borrow();
-            ui.label(format!(
-                "{}  ·  {} messages  ·  {} bytes",
-                if let Some(delay) = s.retry_in {
-                    format!("Waiting to reconnect ({} s interval)", delay.as_secs())
-                } else if s.connected {
-                    "Connected".into()
-                } else if w.finished() {
-                    "Disconnected".into()
+        let action = ui
+            .push_id(panel.id, |ui| {
+                panel.show(ui, &self.frames, &self.ports, self.scan.is_some())
+            })
+            .inner;
+        match action {
+            DeviceAction::Scan => self.scan_ports(),
+            DeviceAction::Connect => {
+                if let Err(message) = connect_device(&mut self.devices, self.selected, &self.frames)
+                {
+                    self.notice = message;
                 } else {
-                    "Opening".into()
-                },
-                s.messages,
-                s.bytes
-            ));
-            if let Some(e) = &s.error {
-                ui.colored_label(Color32::LIGHT_RED, e);
+                    self.notice.clear();
+                }
             }
+            DeviceAction::None => {}
         }
-        ui.separator();
-        ui.label("Recent traffic and events");
-        for entry in self.monitor.recent().iter().take(4) {
-            ui.monospace(entry);
-        }
+    }
+    fn diagnostics(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Diagnostics");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.device_diagnostics, true, "Device traffic");
+            ui.selectable_value(&mut self.device_diagnostics, false, "Application events");
+        });
+        let entries = if self.device_diagnostics {
+            self.select_device(ui);
+            let Some(panel) = self.devices.get(self.selected) else {
+                ui.label("No devices configured");
+                return;
+            };
+            ui.checkbox(&mut self.rx_only, "Received only");
+            if self.rx_only {
+                panel.monitor.received()
+            } else {
+                panel.monitor.recent()
+            }
+        } else {
+            self.monitor.recent()
+        };
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for entry in entries {
+                ui.monospace(entry);
+            }
+        });
     }
     fn save(&mut self) {
         let result = (|| {
-            self.config.address = self
+            let address = self
                 .address
                 .parse()
                 .map_err(|_| "Invalid game address".to_owned())?;
@@ -349,7 +299,13 @@ impl App {
                 .path
                 .as_ref()
                 .ok_or("Configuration directory unavailable")?;
-            self.config.save(path).map_err(|e| e.to_string())?;
+            let config = Config {
+                address,
+                source: self.source,
+                devices: self.devices.iter().map(|p| p.config.clone()).collect(),
+                ..Config::default()
+            };
+            config.save(path).map_err(|e| e.to_string())?;
             Ok::<_, String>(format!("Saved {}", path.display()))
         })();
         self.notice = result.unwrap_or_else(|e| e);
@@ -394,7 +350,7 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 for (tab, title) in [
                     (Tab::Telemetry, "Telemetry"),
-                    (Tab::Serial, "Serial device"),
+                    (Tab::Serial, "Serial devices"),
                     (Tab::Diagnostics, "Diagnostics"),
                 ] {
                     ui.selectable_value(&mut self.tab, tab, title);
@@ -412,25 +368,107 @@ impl eframe::App for App {
             Tab::Serial => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.serial_panel(ui));
             }
-            Tab::Diagnostics => {
-                ui.heading("Recent events");
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for entry in self.monitor.recent() {
-                        ui.monospace(entry);
-                    }
-                });
-            }
+            Tab::Diagnostics => self.diagnostics(ui),
         });
         if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        if let Some(w) = self.worker.take() {
-            tokio::runtime::Handle::current().block_on(w.close());
-        }
+        let workers: Vec<_> = self
+            .devices
+            .iter_mut()
+            .filter_map(|p| p.worker.take())
+            .collect();
+        tokio::runtime::Handle::current().block_on(async {
+            let mut closing = tokio::task::JoinSet::new();
+            for worker in workers {
+                closing.spawn(worker.close());
+            }
+            while closing.join_next().await.is_some() {}
+        });
         if let Some(t) = self.source_task.take() {
             t.abort();
         }
+    }
+}
+
+fn connect_device(
+    devices: &mut [DevicePanel],
+    selected: usize,
+    frames: &Receiver,
+) -> Result<(), String> {
+    let port = &devices[selected].config.port;
+    if devices[selected].busy() {
+        return Err("This device is already active".into());
+    }
+    if port != MOCK_PORT
+        && let Some(owner) = devices
+            .iter()
+            .find(|p| p.busy() && same_port(&p.config.port, port))
+    {
+        return Err(format!("{port} is in use by {}.", owner.config.name));
+    }
+    devices[selected].connect(frames.clone())
+}
+
+#[cfg(windows)]
+fn same_port(left: &str, right: &str) -> bool {
+    let normalize = |s: &str| s.trim().trim_start_matches(r"\\.\").to_ascii_uppercase();
+    normalize(left) == normalize(right)
+}
+
+#[cfg(not(windows))]
+fn same_port(left: &str, right: &str) -> bool {
+    left == right
+        || matches!((std::fs::canonicalize(left),std::fs::canonicalize(right)), (Ok(a),Ok(b)) if a==b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retrying_device_reserves_only_its_own_port() {
+        let (_source, frames) = store();
+        let missing = Device {
+            port: "missing/scta-device".into(),
+            ..Device::default()
+        };
+        let mut devices = vec![
+            DevicePanel::new(1, missing.clone()),
+            DevicePanel::new(2, missing),
+            DevicePanel::new(3, Device::default()),
+        ];
+        connect_device(&mut devices, 0, &frames).unwrap();
+        let mut stats = devices[0].worker.as_ref().unwrap().stats.clone();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            stats.wait_for(|s| s.retry_in.is_some()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            connect_device(&mut devices, 1, &frames)
+                .unwrap_err()
+                .contains("in use")
+        );
+        connect_device(&mut devices, 2, &frames).unwrap();
+        devices[0].worker.take().unwrap().close().await;
+        assert!(devices[2].busy());
+        connect_device(&mut devices, 1, &frames).unwrap();
+        for d in &mut devices {
+            if let Some(w) = d.worker.take() {
+                w.close().await;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recognizes_windows_com_aliases() {
+        assert!(same_port("COM7", r"\\.\com7"));
+        assert!(!same_port("COM7", "COM17"));
     }
 }
