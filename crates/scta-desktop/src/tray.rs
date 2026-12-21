@@ -71,7 +71,7 @@ pub fn install(cc: &eframe::CreationContext<'_>) -> Result<()> {
         )
     };
     ensure!(installed != 0, "Could not install the SCTA tray handler");
-    if unsafe { SetPropW(hwnd, WINDOW_PROPERTY, without_provenance(1)) } == 0 {
+    if unsafe { SetPropW(hwnd, WINDOW_PROPERTY, hwnd) } == 0 {
         return Err(std::io::Error::last_os_error()).context("Could not mark the SCTA window");
     }
     Ok(())
