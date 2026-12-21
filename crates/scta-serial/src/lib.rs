@@ -19,7 +19,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::{oneshot, watch},
+    sync::{broadcast, oneshot, watch},
     task::{JoinHandle, JoinSet},
     time::{self, MissedTickBehavior},
 };
@@ -297,10 +297,17 @@ impl Session {
         let mut last_error = None;
         let mut buffer = [0; 512];
         let mut actions = JoinSet::new();
+        let mut events = None;
         loop {
             if !started && delay_elapsed && ready {
                 self.send_opening(output).await?;
                 started = true;
+                if !self.device.game_events.is_empty() {
+                    events = self
+                        .actions
+                        .as_ref()
+                        .and_then(GameActions::subscribe_events);
+                }
                 ticks.reset_immediately();
             }
             // A slow port can have a TX tick ready after every write. Fair selection
@@ -310,6 +317,19 @@ impl Session {
                 _ = &mut boot, if !delay_elapsed => delay_elapsed = true,
                 _ = &mut idle, if lines.pending() => lines.flush_partial(),
                 _ = actions.join_next(), if !actions.is_empty() => {}
+                event = async { events.as_mut().expect("event subscription").recv().await }, if events.is_some() => {
+                    match event {
+                        Ok(kind) if self.device.game_events.contains(kind.as_str_name()) => {
+                            let message = format!("EVENT {}\n", kind.as_str_name());
+                            self.write(output, &message, "game event").await?;
+                        }
+                        Ok(_) => {}
+                        Err(broadcast::error::RecvError::Lagged(count)) => {
+                            self.monitor.push(format!("{} missed {count} game events", self.device.name));
+                        }
+                        Err(broadcast::error::RecvError::Closed) => events = None,
+                    }
+                }
                 _ = ticks.tick(), if started => {
                     let frame = self.frames.borrow().clone();
                     match self.periodic.render(&frame) {
@@ -380,6 +400,9 @@ impl Session {
             s.messages += 1;
             s.bytes += text.len() as u64;
         });
+        if !self.device.log_tx {
+            return Ok(());
+        }
         let preview: String = text
             .chars()
             .take(256)

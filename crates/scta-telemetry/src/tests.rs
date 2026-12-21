@@ -79,9 +79,14 @@ impl GameTelemetryService for Fixture {
                     sequence: n,
                     game_time_unix_ms: 0,
                 }),
+                events: Some(EventsFrame {
+                    events: vec![GameEvent {
+                        r#type: GameEventType::ActorEnterSeat as i32,
+                    }],
+                }),
                 ..Default::default()
             };
-            if tx.send(Ok(frame)).await.is_ok() {
+            if tx.send(Ok(frame.clone())).await.is_ok() && tx.send(Ok(frame)).await.is_ok() {
                 if let Some(close_stream) = close_stream {
                     close_stream.notified().await;
                 } else {
@@ -157,12 +162,26 @@ async fn authenticated_stream_disconnect_reconnect_and_bad_passphrase() {
     );
     let (tx, mut rx) = store();
     let log = Monitor::default();
-    let (client, _) = start_live(address, "fixture".into(), tx, log.clone());
+    let registry = Registry::open(None, API_PACKAGE).unwrap();
+    let (client, actions) =
+        start_live(address, "fixture".into(), tx, log.clone(), registry.clone());
+    let mut events = actions.subscribe_events().unwrap();
+    let mut second_device = actions.subscribe_events().unwrap();
     wait_for(&mut rx, |s| s.fresh()).await;
+    assert_eq!(events.try_recv().unwrap(), GameEventType::ActorEnterSeat);
+    assert_eq!(
+        second_device.try_recv().unwrap(),
+        GameEventType::ActorEnterSeat
+    );
     wait_for(&mut rx, |s| {
         matches!(s.state, State::Disconnected(_)) && s.fields.is_empty()
     })
     .await;
+    assert!(matches!(
+        events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    assert_eq!(registry.paths()["header.sequence"], "uint64");
     let disconnected_at = time::Instant::now();
     wait_for(&mut rx, |s| {
         s.fields
@@ -177,12 +196,20 @@ async fn authenticated_stream_disconnect_reconnect_and_bad_passphrase() {
         .unwrap()
         .unwrap();
     let (tx, rx) = store();
-    let (client, _) = start_live(address, "invalid-test-secret".into(), tx, log.clone());
+    let (client, _) = start_live(
+        address,
+        "invalid-test-secret".into(),
+        tx,
+        log.clone(),
+        Registry::open(None, API_PACKAGE).unwrap(),
+    );
     time::timeout(Duration::from_secs(2), client)
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(&rx.borrow().state, State::Disconnected(_)));
+    assert!(
+        matches!(&rx.borrow().state, State::Disconnected(message) if message.contains("Check the passphrase"))
+    );
     assert!(!log.recent().join(" ").contains("invalid-test-secret"));
     server.abort();
 }
@@ -202,7 +229,13 @@ async fn discovers_and_triggers_actions_only_for_the_current_live_session() {
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
     let (tx, mut rx) = store();
-    let (client, actions) = start_live(address, "fixture".into(), tx, Monitor::default());
+    let (client, actions) = start_live(
+        address,
+        "fixture".into(),
+        tx,
+        Monitor::default(),
+        Registry::open(None, API_PACKAGE).unwrap(),
+    );
     let wait_for_catalog = || async {
         time::timeout(Duration::from_secs(8), async {
             loop {

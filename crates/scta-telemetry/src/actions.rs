@@ -6,7 +6,10 @@ use crate::api::{
 use anyhow::{Context, Result, bail, ensure};
 use scta_core::Monitor;
 use std::{sync::Arc, time::Duration};
-use tokio::{sync::watch, time};
+use tokio::{
+    sync::{broadcast, watch},
+    time,
+};
 use tonic::{
     Request,
     metadata::{Ascii, MetadataValue},
@@ -20,7 +23,10 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(3);
 const OFFLINE: &str = "Live game actions are unavailable";
 
 #[derive(Clone)]
-pub struct GameActions(watch::Receiver<Catalog>);
+pub struct GameActions {
+    catalog: watch::Receiver<Catalog>,
+    events: broadcast::WeakSender<crate::GameEventType>,
+}
 
 #[derive(Clone)]
 enum Catalog {
@@ -35,12 +41,16 @@ struct Session {
 }
 
 impl GameActions {
+    pub fn subscribe_events(&self) -> Option<broadcast::Receiver<crate::GameEventType>> {
+        Some(self.events.upgrade()?.subscribe())
+    }
+
     /// The supported action IDs, categories and hold capabilities from the live SDK.
     pub fn catalog(&self) -> Result<Arc<[TriggerableAction]>, Arc<str>> {
-        if self.0.has_changed().is_err() {
+        if self.catalog.has_changed().is_err() {
             return Err(OFFLINE.into());
         }
-        match &*self.0.borrow() {
+        match &*self.catalog.borrow() {
             Catalog::Unavailable(reason) => Err(Arc::clone(reason)),
             Catalog::Ready(session) => Ok(Arc::clone(&session.actions)),
         }
@@ -52,7 +62,7 @@ impl GameActions {
         name: &str,
         hold_ms: Option<u32>,
     ) -> impl Future<Output = Result<()>> + use<> {
-        let mut state = self.0.clone();
+        let mut state = self.catalog.clone();
         let current = state.borrow_and_update().clone();
         let name = name.to_owned();
         async move {
@@ -103,9 +113,15 @@ impl GameActions {
 pub(super) struct ActionPublisher(watch::Sender<Catalog>);
 
 impl ActionPublisher {
-    pub fn store() -> (Self, GameActions) {
+    pub fn store(events: broadcast::WeakSender<crate::GameEventType>) -> (Self, GameActions) {
         let (tx, rx) = watch::channel(Catalog::Unavailable(OFFLINE.into()));
-        (Self(tx), GameActions(rx))
+        (
+            Self(tx),
+            GameActions {
+                catalog: rx,
+                events,
+            },
+        )
     }
 
     pub fn offline(&self) {

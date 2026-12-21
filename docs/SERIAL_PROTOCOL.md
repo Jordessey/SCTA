@@ -33,6 +33,12 @@ SCTA starts reading when a native port opens, including during the boot delay. L
 
 Each device retains 128 recent traffic and connection events and a separate history of 128 received messages. Both are in memory. Counters span automatic reconnects and restart on a manual connection.
 
+## Forwarded game events
+
+In the serial device's **Forward game events** section, select the live events to send to that device. Each selected occurrence is sent as `EVENT <type>\n` using the SDK enum name. For example, entering a seat sends `EVENT GAME_EVENT_TYPE_ACTOR_ENTER_SEAT\n`. The SDK currently defines player spawn, death, seat entry, seat exit, respawn and downed. Forwarding is off by default.
+
+Events are separate from periodic templates and start after device initialization. Events that arrive while a device is disconnected or waiting for initialization are not replayed. A slow device can miss events if it falls behind the bounded queue. Check **Device traffic** for a notice. Disable **Log outgoing serial messages** to suppress successful TX entries while preserving sends, counters, incoming diagnostics and connection errors.
+
 ## Game action commands
 
 Enable **Game Telemetry Actions** in Star Citizen. In SCTA, connect the **Live game** source and enable **Accept game action commands** on the device before connecting it. The device setting is off by default. The **Actions** tab shows the action IDs reported by the current game session.

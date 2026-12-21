@@ -6,8 +6,10 @@ use prost_reflect::{
 use scta_core::{Property, Value};
 use std::collections::BTreeMap;
 
+pub(super) const SCHEMA: &[u8] = tonic::include_file_descriptor_set!("sc");
+
 pub(super) fn descriptor() -> Result<MessageDescriptor> {
-    DescriptorPool::decode(tonic::include_file_descriptor_set!("sc").as_slice())?
+    DescriptorPool::decode(SCHEMA)?
         .get_message_by_name("sc.game.telemetry.v1.TelemetryStreamResponse")
         .context("Missing telemetry descriptor")
 }

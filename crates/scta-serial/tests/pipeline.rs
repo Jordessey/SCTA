@@ -200,13 +200,15 @@ async fn lifecycle_blocks_are_ordered_and_sent_only_once() {
     let (_tx, frames) = store();
     let recorder = Recorder::default();
     let device = Device {
+        log_tx: false,
         after_open: r"HELLO={missing}\nSYNC\r\n".into(),
         before_close: r"RESET\n".into(),
         template: "DATA".into(),
         open_delay_ms: 1200,
         ..Device::default()
     };
-    let mut worker = Worker::connect(device, frames, Monitor::default(), recorder.clone()).unwrap();
+    let monitor = Monitor::default();
+    let mut worker = Worker::connect(device, frames, monitor.clone(), recorder.clone()).unwrap();
     worker.stats.wait_for(|s| s.connected).await.unwrap();
     time::advance(Duration::from_millis(1100)).await;
     yield_now().await;
@@ -218,6 +220,13 @@ async fn lifecycle_blocks_are_ordered_and_sent_only_once() {
     assert_eq!(messages.first().unwrap(), b"HELLO=null\nSYNC\r\n");
     assert!(messages[1..messages.len() - 1].iter().all(|m| m == b"DATA"));
     assert_eq!(messages.last().unwrap(), b"RESET\n");
+    assert!(monitor.recent().iter().all(|line| !line.starts_with("TX ")));
+    assert!(
+        monitor
+            .recent()
+            .iter()
+            .any(|line| line.starts_with("Connected to "))
+    );
 }
 
 #[tokio::test]

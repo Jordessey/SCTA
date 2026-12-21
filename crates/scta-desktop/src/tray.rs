@@ -16,11 +16,12 @@ use windows_sys::{
                 Shell_NotifyIconW,
             },
             WindowsAndMessaging::{
-                AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, IsIconic, IsWindowVisible,
-                LoadIconW, MF_STRING, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED,
-                SW_HIDE, SW_RESTORE, SetForegroundWindow, ShowWindow, TPM_RETURNCMD,
-                TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_LBUTTONUP, WM_NCDESTROY,
-                WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SIZE,
+                AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, DestroyMenu, FindWindowW,
+                GetCursorPos, GetPropW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+                LoadIconW, MF_STRING, PostMessageW, RegisterWindowMessageW, RemovePropW,
+                SIZE_MINIMIZED, SW_HIDE, SW_RESTORE, SetForegroundWindow, SetPropW, ShowWindow,
+                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_LBUTTONUP,
+                WM_NCDESTROY, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SIZE,
             },
         },
     },
@@ -29,11 +30,29 @@ use windows_sys::{
 
 const MINIMIZE_TO_TRAY: u32 = WM_APP + 0x53;
 const TRAY_ICON_EVENT: u32 = WM_APP + 0x54;
+const ACTIVATE: u32 = WM_APP + 0x55;
+const WINDOW_PROPERTY: windows_sys::core::PCWSTR = w!("SCTA.PrimaryWindow.v1");
 const TRAY_ICON_ID: u32 = 1;
 const APP_ICON_RESOURCE: usize = 1;
 const SUBCLASS_ID: usize = 1;
 const SHOW_COMMAND: usize = 1;
 const EXIT_COMMAND: usize = 2;
+
+pub fn activate_existing() -> bool {
+    unsafe {
+        let hwnd = FindWindowW(null(), w!("Star Citizen Telemetry Agent"));
+        if hwnd.is_null() || GetPropW(hwnd, WINDOW_PROPERTY).is_null() {
+            return false;
+        }
+        let mut pid = 0;
+        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 {
+            return false;
+        }
+        // The launcher can pass its foreground permission to the existing window.
+        AllowSetForegroundWindow(pid);
+        PostMessageW(hwnd, ACTIVATE, 0, 0) != 0
+    }
+}
 
 pub fn install(cc: &eframe::CreationContext<'_>) -> Result<()> {
     let handle = cc.window_handle().context("Window handle unavailable")?;
@@ -52,6 +71,9 @@ pub fn install(cc: &eframe::CreationContext<'_>) -> Result<()> {
         )
     };
     ensure!(installed != 0, "Could not install the SCTA tray handler");
+    if unsafe { SetPropW(hwnd, WINDOW_PROPERTY, without_provenance(1)) } == 0 {
+        return Err(std::io::Error::last_os_error()).context("Could not mark the SCTA window");
+    }
     Ok(())
 }
 
@@ -84,7 +106,16 @@ unsafe extern "system" fn window_proc(
                 }
                 return 0;
             }
+            ACTIVATE => {
+                if IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 {
+                    restore(hwnd);
+                } else {
+                    SetForegroundWindow(hwnd);
+                }
+                return 0;
+            }
             WM_NCDESTROY => {
+                RemovePropW(hwnd, WINDOW_PROPERTY);
                 notify(hwnd, NIM_DELETE);
                 RemoveWindowSubclass(hwnd, Some(window_proc), subclass_id);
             }
@@ -231,6 +262,21 @@ mod tests {
             DestroyWindow(hwnd);
             assert_ne!(installed, 0);
             assert_ne!(queued, 0);
+        }
+    }
+
+    #[test]
+    fn activation_restores_a_hidden_window() {
+        let hwnd = hidden_window();
+        unsafe {
+            assert_ne!(
+                SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, 0),
+                0
+            );
+            SendMessageW(hwnd, ACTIVATE, 0, 0);
+            let visible = IsWindowVisible(hwnd);
+            DestroyWindow(hwnd);
+            assert_ne!(visible, 0);
         }
     }
 

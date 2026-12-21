@@ -10,4 +10,7 @@ Only a new frame sequence advances freshness and the measured input frequency. A
 
 Game actions require **Game Telemetry Actions** to be enabled in Star Citizen. On each live connection, SCTA calls `ListTriggerableActions` and caches the action IDs, categories and hold flags in memory. The list is fetched alongside the telemetry stream. A failed list request leaves telemetry running and reports the error in **Actions**. The cache is cleared on disconnect and fetched again on reconnect. SCTA uses the current session's bearer metadata for both the catalog and `TriggerGameAction` calls.
 
+
+**Live properties** shows the current snapshot. **Observed fields** lists paths and types seen from the live game, including when disconnected. Click a path in either view to copy it. The registry stores no values and excludes simulator fields. It is keyed to the bundled gRPC schema because the stream does not report a remote API or game build version. When SCTA ships a changed schema, it clears the old registry and learns fields from new live frames.
+
 Sources: [RSI telemetry guide](https://developers.robertsspaceindustries.com/sc/sdk/5.0.0/telemetry/), [downloads](https://developers.robertsspaceindustries.com/sc/sdk/5.0.0/download/), [API reference](https://developers.robertsspaceindustries.com/sc/sdk/5.0.0/api/), [pinned SDK](https://github.com/cig-oss/starcitizen-sdk/tree/sc-5.0.4).
