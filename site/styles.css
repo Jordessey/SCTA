@@ -217,6 +217,8 @@ section[id] { scroll-margin-top: 12px; }
 .setup-grid strong, .guide-card strong, .setup-detail strong { color: var(--text); }
 
 .setup-detail { padding: 13px 22px; }
+.setup-detail + .setup-detail { margin-top: 10px; }
+.guide-grid + .setup-detail { margin-top: 16px; }
 .setup-detail summary { cursor: pointer; font-weight: 600; }
 .setup-detail summary::marker { color: var(--accent); }
 
