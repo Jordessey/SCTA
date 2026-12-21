@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.3
+
+- Show actionable live telemetry connection messages and keep technical details in Application events. Simplify the status bar to connection state and input rate.
+- Enable system clipboard shortcuts, with a show-passphrase option for copying from the masked field.
+- Add per-device TX logging controls and a global diagnostic log clear.
+- Forward selected discrete live game events as serial lines.
+- Keep a copyable registry of observed live field paths and types for offline reference. Refresh it when the bundled telemetry schema changes.
+- On Windows, bring the existing SCTA window forward when launching the app again, including from the tray.
+
 ## 0.3.2
 
 - Add an optional device ready line so the opening command waits for firmware startup after each serial connection or reconnect. Show the number of opening messages written for each device.

@@ -22,7 +22,7 @@ pub struct Device {
     pub baud_rate: u32,
     pub frequency_hz: u32,
     pub template: String,
-    #[serde(default = "reconnect_enabled")]
+    #[serde(default = "enabled")]
     pub auto_reconnect: bool,
     #[serde(default)]
     pub open_delay_ms: u32,
@@ -34,25 +34,31 @@ pub struct Device {
     pub before_close: String,
     #[serde(default)]
     pub accept_game_actions: bool,
+    #[serde(default = "enabled")]
+    pub log_tx: bool,
+    #[serde(default)]
+    pub game_events: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub connect_on_startup: bool,
 }
 
 pub const MOCK_PORT: &str = "mock://recorder";
 
-fn reconnect_enabled() -> bool {
+fn enabled() -> bool {
     true
 }
 
 impl Default for Device {
     fn default() -> Self {
         Self {
-            auto_reconnect: reconnect_enabled(),
+            auto_reconnect: enabled(),
             open_delay_ms: 0,
             after_open: String::new(),
             ready_line: String::new(),
             before_close: String::new(),
             accept_game_actions: false,
+            log_tx: true,
+            game_events: Default::default(),
             connect_on_startup: false,
             name: "Instrument panel".into(),
             port: MOCK_PORT.into(),

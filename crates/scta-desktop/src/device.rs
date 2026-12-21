@@ -213,6 +213,29 @@ impl DevicePanel {
                 {
                     self.compiled = Template::parse(template).map_err(|e| e.to_string());
                 }
+                ui.checkbox(&mut self.config.log_tx, "Log outgoing serial messages");
+                egui::CollapsingHeader::new("Forward game events").show(ui, |ui| {
+                    ui.weak("Send selected events as serial lines when live telemetry reports them.");
+                    for event in scta_telemetry::game_event_names() {
+                        let mut enabled = self.config.game_events.contains(event);
+                        let label = match event.as_str() {
+                            "GAME_EVENT_TYPE_ACTOR_SPAWN" => "Player spawned",
+                            "GAME_EVENT_TYPE_ACTOR_DEAD" => "Player died",
+                            "GAME_EVENT_TYPE_ACTOR_ENTER_SEAT" => "Player entered a seat",
+                            "GAME_EVENT_TYPE_ACTOR_LEAVE_SEAT" => "Player left a seat",
+                            "GAME_EVENT_TYPE_ACTOR_RESPAWN" => "Player respawned",
+                            "GAME_EVENT_TYPE_ACTOR_DOWNED" => "Player downed",
+                            other => other,
+                        };
+                        if ui.checkbox(&mut enabled, label).on_hover_text(event).changed() {
+                            if enabled {
+                                self.config.game_events.insert(event.clone());
+                            } else {
+                                self.config.game_events.remove(event);
+                            }
+                        }
+                    }
+                });
                 let device_input_available = self.config.port != MOCK_PORT;
                 egui::CollapsingHeader::new("Connection messages").show(ui, |ui| {
                     ui.label("Wait for device line");

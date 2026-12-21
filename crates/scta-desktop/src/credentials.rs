@@ -48,6 +48,7 @@ pub fn remove_saved_data(path: &Path) -> Result<()> {
     use std::{fs, io::ErrorKind};
 
     native::write(path, None)?;
+    scta_core::registry::Registry::remove(path)?;
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),

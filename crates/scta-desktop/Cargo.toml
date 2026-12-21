@@ -11,7 +11,7 @@ scta-expressions.workspace = true
 scta-telemetry.workspace = true
 scta-serial.workspace = true
 tokio.workspace = true
-eframe = { version = "0.38", default-features = false, features = ["default_fonts","glow","x11"] }
+eframe = { version = "0.38", default-features = false, features = ["clipboard","default_fonts","glow","x11"] }
 tracing-subscriber = "0.3"
 
 [build-dependencies]

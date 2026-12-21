@@ -1,5 +1,6 @@
 //! Shared telemetry, bounded diagnostics and persistent settings.
 pub mod config;
+pub mod registry;
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -110,6 +111,10 @@ impl Monitor {
         }
         retain(&mut history.events, message);
     }
+    pub fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = History::default();
+    }
+
     pub fn recent(&self) -> Vec<String> {
         self.0
             .lock()

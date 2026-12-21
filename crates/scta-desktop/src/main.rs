@@ -16,6 +16,7 @@ use eframe::egui::{self, RichText};
 use scta_core::{
     Monitor, Receiver, Snapshot, State,
     config::{Config, Device, MOCK_PORT, Source},
+    registry::Registry,
     store,
 };
 use scta_telemetry::GameActions;
@@ -34,7 +35,10 @@ fn main() -> eframe::Result {
                 .and_then(|path| credentials::remove_saved_data(&path))
                 .map_err(|error| AppCreation(error.into()));
         }
-        installation::keep_running_marker().map_err(|error| AppCreation(Box::new(error)))?
+        match installation::claim_instance().map_err(|error| AppCreation(Box::new(error)))? {
+            Some(marker) => marker,
+            None => return Ok(()),
+        }
     };
 
     tracing_subscriber::fmt().with_target(false).init();
@@ -97,6 +101,7 @@ struct App {
     secret: String,
     remember_passphrase: bool,
     remembered: bool,
+    show_passphrase: bool,
     passphrase_changed: bool,
     credential_load: Option<oneshot::Receiver<Result<Option<String>, String>>>,
     saved_settings: Option<SavedSettings>,
@@ -116,6 +121,8 @@ struct App {
     scan: Option<oneshot::Receiver<Result<Vec<String>, String>>>,
     tab: Tab,
     search: String,
+    registry: Registry,
+    show_registry: bool,
     action_search: String,
     notice: String,
     #[cfg(windows)]
@@ -178,6 +185,13 @@ impl App {
                 None
             }
         };
+        let schema = scta_telemetry::schema_key();
+        let registry = Registry::open(path.as_deref(), &schema).unwrap_or_else(|error| {
+            monitor.push(format!(
+                "Could not load the telemetry field registry: {error:#}"
+            ));
+            Registry::open(None, &schema).expect("in-memory registry")
+        });
         let mut app = Self {
             address: config.address.to_string(),
             source: config.source,
@@ -185,6 +199,7 @@ impl App {
             secret: String::new(),
             remember_passphrase: config.remember_passphrase,
             remembered: config.remember_passphrase,
+            show_passphrase: false,
             passphrase_changed: false,
             credential_load,
             saved_settings,
@@ -204,6 +219,8 @@ impl App {
             scan: None,
             tab: Tab::Telemetry,
             search: String::new(),
+            registry,
+            show_registry: false,
             action_search: String::new(),
             notice,
             #[cfg(windows)]
@@ -259,6 +276,7 @@ impl App {
                     self.secret.clone(),
                     tx,
                     self.monitor.clone(),
+                    self.registry.clone(),
                 );
                 (task, Some(actions))
             }
@@ -367,8 +385,14 @@ impl App {
                             ui.end_row();
                             ui.label("Game passphrase");
                             self.passphrase_changed |= ui
-                                .add(theme::field(&mut self.secret, input_width).password(true))
+                                .add(
+                                    theme::field(&mut self.secret, input_width)
+                                        .password(!self.show_passphrase),
+                                )
                                 .changed();
+                            ui.end_row();
+                            ui.label("");
+                            ui.checkbox(&mut self.show_passphrase, "Show passphrase");
                             ui.end_row();
                         });
                     ui.checkbox(&mut self.remember_passphrase, "Remember passphrase")
@@ -386,7 +410,54 @@ impl App {
             }
         });
         ui.add_space(10.);
-        theme::section(ui, "Properties");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.show_registry, false, "Live properties");
+            ui.selectable_value(&mut self.show_registry, true, "Observed fields");
+            if self.show_registry {
+                ui.weak(scta_telemetry::API_PACKAGE);
+            }
+        });
+        if self.show_registry {
+            ui.add(theme::field(&mut self.search, 270.).hint_text("Filter property paths"));
+            let paths = self.registry.paths();
+            let rows: Vec<_> = paths
+                .iter()
+                .filter(|(path, _)| path.contains(self.search.trim()))
+                .collect();
+            if rows.is_empty() {
+                ui.label(if paths.is_empty() {
+                    "Connect to the live game to discover fields."
+                } else {
+                    "No matching properties."
+                });
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = 0.;
+            theme::table_header(ui, ["Property path", "Type", ""]);
+            theme::list_scroll().id_salt("observed fields").show_rows(
+                ui,
+                theme::ROW_HEIGHT,
+                rows.len(),
+                |ui, range| {
+                    for index in range {
+                        let (path, kind) = rows[index];
+                        theme::table_row(
+                            ui,
+                            Some(index),
+                            [
+                                RichText::new(path.as_str())
+                                    .monospace()
+                                    .color(theme::ACCENT),
+                                RichText::new(kind.as_str()).color(theme::MUTED),
+                                RichText::new(""),
+                            ],
+                            Some(path.clone()),
+                        );
+                    }
+                },
+            );
+            return;
+        }
         let frame = self.frames.borrow().clone();
         let (changed, filtered) = ui
             .horizontal(|ui| {
@@ -543,6 +614,12 @@ impl App {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.device_diagnostics, true, "Device traffic");
             ui.selectable_value(&mut self.device_diagnostics, false, "Application events");
+            if ui.button("Clear all logs").clicked() {
+                self.monitor.clear();
+                for device in &self.devices {
+                    device.monitor.clear();
+                }
+            }
         });
         let entries = if self.device_diagnostics {
             self.select_device(ui);
@@ -577,7 +654,11 @@ impl App {
                         .inner_margin(9)
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.add(egui::Label::new(RichText::new(entry).monospace()).wrap());
+                            ui.add(
+                                egui::Label::new(RichText::new(entry).monospace())
+                                    .wrap()
+                                    .selectable(true),
+                            );
                         });
                 }
             });
@@ -787,9 +868,6 @@ impl App {
                     if let Some(hz) = frame.hz {
                         ui.weak(format!("{hz:.1} Hz input"));
                     }
-                    if let Some(at) = frame.received {
-                        ui.weak(format!("{} ms since update", at.elapsed().as_millis()));
-                    }
                 });
                 if !self.notice.is_empty() {
                     ui.separator();
@@ -854,6 +932,11 @@ impl eframe::App for App {
         });
         if let Some(t) = self.source_task.take() {
             t.abort();
+        }
+        if let Err(error) = self.registry.save() {
+            self.monitor.push(format!(
+                "Could not save telemetry field registry: {error:#}"
+            ));
         }
         let runtime = tokio::runtime::Handle::current();
         self.save_device_changes();

@@ -9,6 +9,7 @@ use std::{
 };
 use windows_sys::{
     Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
         System::Threading::CreateMutexW,
         UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
     },
@@ -34,15 +35,35 @@ pub fn is_installed() -> bool {
     installed_application().unwrap_or(false)
 }
 
-pub fn keep_running_marker() -> io::Result<OwnedHandle> {
-    // Match AppMutex in installer/scta.iss. Inno checks for the named object's
-    // existence, so holding its handle suffices without acquiring the mutex.
-    let mutex = unsafe { CreateMutexW(null(), 0, w!("Local\\SCTA.Running")) };
-    if mutex.is_null() {
-        return Err(io::Error::last_os_error());
+pub fn claim_instance() -> io::Result<Option<OwnedHandle>> {
+    // Match AppMutex in installer/scta.iss. The handle keeps the marker alive.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (mutex, last_error) = unsafe {
+            let mutex = CreateMutexW(null(), 0, w!("Local\\SCTA.Running"));
+            (mutex, GetLastError())
+        };
+        if mutex.is_null() {
+            return Err(io::Error::from_raw_os_error(last_error as i32));
+        }
+        let marker = unsafe { OwnedHandle::from_raw_handle(mutex) };
+        if last_error != ERROR_ALREADY_EXISTS {
+            return Ok(Some(marker));
+        }
+        // Drop our handle before retrying so a closing first instance can
+        // release the marker. The first instance may still be creating its UI.
+        drop(marker);
+        if crate::tray::activate_existing() {
+            return Ok(None);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "SCTA is already running, but its window did not become available",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    // CreateMutexW returned a live handle our process owns.
-    Ok(unsafe { OwnedHandle::from_raw_handle(mutex) })
 }
 
 pub fn open_download_folder(path: &Path) -> anyhow::Result<()> {

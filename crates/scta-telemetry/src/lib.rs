@@ -12,7 +12,7 @@ use api::{
     ContractDetails, TelemetryStreamRequest, TelemetryStreamResponse,
     game_telemetry_service_client::GameTelemetryServiceClient,
 };
-use scta_core::{Monitor, Property, Publisher, Snapshot, State, Value};
+use scta_core::{Monitor, Property, Publisher, Snapshot, State, Value, registry::Registry};
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
+    sync::broadcast,
     task::JoinHandle,
     time::{self, MissedTickBehavior},
 };
@@ -30,6 +31,41 @@ use tonic::{
 };
 
 pub use actions::{GameActions, MAX_HOLD_MS, TriggerableAction};
+pub use api::game_event::GameEventType;
+
+pub const API_PACKAGE: &str = "sc.game.telemetry.v1";
+
+/// Stable cache key for the bundled protocol descriptor. This is a change
+/// detector, not a security digest. The SDK does not advertise a server version.
+pub fn schema_key() -> String {
+    let hash = fields::SCHEMA
+        .iter()
+        .fold(0xcbf29ce484222325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+    format!("{API_PACKAGE}/{hash:016x}")
+}
+
+pub fn game_event_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let pool = prost_reflect::DescriptorPool::decode(fields::SCHEMA)
+            .expect("bundled telemetry descriptor");
+        let descriptor = pool
+            .get_enum_by_name("sc.game.telemetry.v1.GameEvent.GameEventType")
+            .expect("bundled game event enum");
+        descriptor
+            .values()
+            .filter(|value| value.number() != 0)
+            .map(|value| value.name().to_owned())
+            .collect()
+    })
+}
+
+struct LiveData {
+    events: broadcast::Sender<GameEventType>,
+    registry: Registry,
+}
 
 #[derive(Default)]
 struct Rate {
@@ -116,9 +152,18 @@ pub fn start_live(
     secret: String,
     tx: Publisher,
     log: Monitor,
+    registry: Registry,
 ) -> (JoinHandle<()>, GameActions) {
-    let (publisher, actions) = ActionPublisher::store();
-    let task = tokio::spawn(live(address, secret, tx, log, publisher));
+    let (events, _) = broadcast::channel(128);
+    let (publisher, actions) = ActionPublisher::store(events.downgrade());
+    let task = tokio::spawn(live(
+        address,
+        secret,
+        tx,
+        log,
+        publisher,
+        LiveData { events, registry },
+    ));
     (task, actions)
 }
 
@@ -128,6 +173,7 @@ async fn live(
     tx: Publisher,
     log: Monitor,
     actions: ActionPublisher,
+    data: LiveData,
 ) {
     const RETRY_DELAY: Duration = Duration::from_secs(5);
     let update = |state: State| {
@@ -147,15 +193,14 @@ async fn live(
         log.push(format!("Connecting to {address}"));
         let result = tokio::select! {
             _ = tx.closed() => return,
-            result = receive(address, token.clone(), &tx, &log, &actions) => result,
+            result = receive(address, token.clone(), &tx, &log, &actions, &data) => result,
         };
         actions.offline();
         let error = result
             .err()
             .unwrap_or_else(|| anyhow::anyhow!("Telemetry stream ended"));
-        let message = format!("{error:#}");
-        update(State::Disconnected(message.clone()));
-        log.push(&message);
+        update(State::Disconnected(connection_message(&error).into()));
+        log.push(format!("Telemetry connection at {address}: {error:#}"));
         if error.downcast_ref::<tonic::Status>().is_some_and(|s| {
             matches!(
                 s.code(),
@@ -171,12 +216,28 @@ async fn live(
     }
 }
 
+fn connection_message(error: &anyhow::Error) -> &'static str {
+    match error
+        .downcast_ref::<tonic::Status>()
+        .map(tonic::Status::code)
+    {
+        Some(Code::Unauthenticated | Code::PermissionDenied) => {
+            "The game rejected the telemetry connection. Check the passphrase and apply the source again."
+        }
+        Some(Code::Unimplemented) => "This game build does not offer a compatible telemetry API.",
+        _ => {
+            "Game telemetry is unavailable. Check that Star Citizen is running, Game Telemetry is enabled, and the address is correct. SCTA will retry automatically."
+        }
+    }
+}
+
 async fn receive(
     address: SocketAddr,
     token: MetadataValue<Ascii>,
     tx: &Publisher,
     log: &Monitor,
     actions: &ActionPublisher,
+    data: &LiveData,
 ) -> Result<()> {
     let endpoint =
         Endpoint::from_shared(format!("http://{address}"))?.connect_timeout(Duration::from_secs(4));
@@ -186,7 +247,7 @@ async fn receive(
         .await
         .context("Telemetry handshake timed out")??
         .into_inner();
-    let frames = receive_frames(stream, tx, log);
+    let frames = receive_frames(stream, tx, log, data);
     tokio::pin!(frames);
     tokio::select! {
         result = &mut frames => result,
@@ -198,6 +259,7 @@ async fn receive_frames(
     mut stream: Streaming<TelemetryStreamResponse>,
     tx: &Publisher,
     log: &Monitor,
+    data: &LiveData,
 ) -> Result<()> {
     let desc = fields::descriptor()?;
     let mut sequence = None;
@@ -235,12 +297,31 @@ async fn receive_frames(
         } else {
             cached = None;
         }
+        let properties = fields::discover(&frame, &desc)?;
+        let changed = data.registry.observe(&properties);
+        tx.send_replace(rate.frame(properties));
         if let Some(events) = &frame.events {
             for event in &events.events {
-                log.push(format!("Game event: {}", event.r#type().as_str_name()));
+                if let Ok(kind) = GameEventType::try_from(event.r#type) {
+                    log.push(format!("Game event: {}", kind.as_str_name()));
+                    if kind != GameEventType::Unspecified {
+                        let _ = data.events.send(kind);
+                    }
+                } else {
+                    log.push(format!("Unknown game event: {}", event.r#type));
+                }
             }
         }
-        tx.send_replace(rate.frame(fields::discover(&frame, &desc)?));
+        if changed {
+            let registry = data.registry.clone();
+            match tokio::task::spawn_blocking(move || registry.save()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => log.push(format!(
+                    "Could not save telemetry field registry: {error:#}"
+                )),
+                Err(error) => log.push(format!("Telemetry registry task failed: {error}")),
+            }
+        }
     }
     Ok(())
 }
