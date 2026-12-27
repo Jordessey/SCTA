@@ -15,7 +15,7 @@ jobs:
     outputs:
       version: ${{ steps.installer.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup update stable
       - run: rustup default stable
       - run: rustup component add rustfmt clippy
